@@ -6,12 +6,14 @@ same as GPU allocations or physical footprint.
 """
 from __future__ import annotations
 
+import plistlib
 import re
+import subprocess
 import time
 from pathlib import Path
 
 from .resource_observation import _observer_for_platform
-from .resources_macos import read_process_rss
+from .resources_macos import _parse_page_size, _parse_vm_stat_counters, read_process_rss
 
 MAX_LOG_BYTES = 16 * 1024 * 1024
 MAX_SAMPLES = 2048
@@ -62,6 +64,53 @@ def parse_native_log(log: str) -> dict:
             "timing_source": "native_log", "loading_scope": "cumulative_native_operations_not_physical_ssd_io"}
 
 
+def parse_gpu_utilization(raw: bytes) -> float | None:
+    """Best-effort driver statistic; do not aggregate ambiguous multi-GPU data."""
+    try:
+        entries = plistlib.loads(raw)
+    except (ValueError, TypeError, plistlib.InvalidFileException, OverflowError):
+        return None
+    if not isinstance(entries, list):
+        return None
+    values = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        stats = entry.get("PerformanceStatistics")
+        if not isinstance(stats, dict):
+            continue
+        v = stats.get("Device Utilization %")
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 100:
+            values.append(float(v))
+    return values[0] if len(values) == 1 else None
+
+
+def parse_swap_counters(raw: str) -> dict:
+    page_size = _parse_page_size(raw)
+    counts = _parse_vm_stat_counters(raw)
+    result = {}
+    for key, name in (("Swapins", "swapin_bytes"), ("Swapouts", "swapout_bytes")):
+        v = counts.get(key)
+        result[name] = v * page_size if page_size and v is not None and v >= 0 else None
+    return result
+
+
+def macos_counters() -> dict:
+    result = {"gpu_utilization_pct": None, "swapin_bytes": None, "swapout_bytes": None}
+    try:
+        raw = subprocess.check_output(("/usr/sbin/ioreg", "-a", "-r", "-d", "1", "-c", "AGXAccelerator"),
+                                      timeout=2, stderr=subprocess.DEVNULL)
+        result["gpu_utilization_pct"] = parse_gpu_utilization(raw)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        raw = subprocess.check_output(("vm_stat",), timeout=2, text=True, stderr=subprocess.DEVNULL)
+        result.update(parse_swap_counters(raw))
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return result
+
+
 def begin_capture(log_path: Path) -> dict | None:
     try:
         info = log_path.stat()
@@ -82,6 +131,14 @@ def sample_capture(capture: dict, pid: int | None) -> None:
         for key in ("available_memory_bytes", "compressed_physical_bytes", "swap_used_bytes"):
             sample[key] = getattr(snapshot, key).value
         sample["native_rss_bytes"] = read_process_rss(pid).value if snapshot.platform == "darwin" and pid else None
+        if snapshot.platform == "darwin":
+            sample.update(macos_counters())
+        for key in ("swapin_bytes", "swapout_bytes"):
+            prior = samples[-1] if samples else {}
+            now, before = sample.get(key), prior.get(key)
+            dt = sample["elapsed_seconds"] - prior.get("elapsed_seconds", sample["elapsed_seconds"])
+            sample[key + "_per_second"] = round((now - before) / dt, 1) if (
+                now is not None and before is not None and now >= before and dt > 0) else None
         samples.append(sample)
     except (OSError, ValueError):
         return
@@ -117,4 +174,13 @@ def finish_capture(capture: dict, log_path: Path, folder: Path) -> dict:
     ):
         values = [sample[key] for sample in samples if sample.get(key) is not None]
         report[name] = op(values) if values else None
+    gpu = [s["gpu_utilization_pct"] for s in samples if s.get("gpu_utilization_pct") is not None]
+    report["sample_mean_gpu_utilization_pct"] = round(sum(gpu) / len(gpu), 2) if gpu else None
+    report["gpu_samples"] = len(gpu)
+    report["gpu_scope"] = "experimental_system_wide_driver_counter"
+    for key in ("swapin_bytes", "swapout_bytes"):
+        values = [s[key] for s in samples if s.get(key) is not None]
+        report[key + "_delta"] = (values[-1] - values[0] if len(values) >= 2
+                                  and all(a <= b for a, b in zip(values, values[1:])) else None)
+    report["swap_scope"] = "system_wide_vm_stat_counters_over_sample_window_not_physical_ssd_total"
     return report

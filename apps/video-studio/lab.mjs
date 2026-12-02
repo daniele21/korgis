@@ -25,6 +25,7 @@ export function renderPhaseReport(job){
     row.append(el('span',name),track,el('strong',seconds(phases[key])));bars.append(row);
   }
   bars.append(el('p','Native total: '+seconds(phases.total)+' · samples: '+(report.sample_count??0),'hint'));
+  bars.append(el('p','GPU mean (system): '+(report.sample_mean_gpu_utilization_pct==null?'Unavailable':report.sample_mean_gpu_utilization_pct.toFixed(1)+'%')+' · Swap in/out: '+gib(report.swapin_bytes_delta)+' / '+gib(report.swapout_bytes_delta),'hint'));
 }
 export function createLab({state,api,active,selected,refresh,selectJob}){
   let data={suites:[],busy:false,enabled:false},selectedSuite='',saving=false;
@@ -76,7 +77,7 @@ export function createLab({state,api,active,selected,refresh,selectJob}){
       const row=el('tr');const cfg=c.config,ph=j?.performance?.phase_seconds||{},load=j?.performance?.tensor_loading?.diffusion?.operations;
       const decoder=cfg.spatial_tiling?'tile '+cfg.tile_size:cfg.temporal_tiling?'temporal':'full';
       const title=cfg.label+' · '+cfg.budget_gib+' GiB · '+cfg.profile+' · '+decoder+(cfg.prefetch?' · prefetch':'');
-      for(const value of [title,c.status,seconds(ph.total),seconds(ph.text_encoding),seconds(ph.diffusion),seconds(ph.video_vae),load??'—',gib(j?.performance?.min_available_memory_bytes)])row.append(el('td',value));
+      for(const value of [title,c.status,seconds(ph.total),seconds(ph.text_encoding),seconds(ph.diffusion),seconds(ph.video_vae),load??'—',gib(j?.performance?.min_available_memory_bytes),j?.performance?.sample_mean_gpu_utilization_pct==null?'—':j.performance.sample_mean_gpu_utilization_pct.toFixed(1)+'%',gib(j?.performance?.swapout_bytes_delta)])row.append(el('td',value));
       const actions=el('td');const links=el('div',null,'lab-links');
       if(j){const view=el('button','View','text-btn');view.onclick=()=>{selectJob(j.id);$('lab-dialog').close();};links.append(view,link('JSON',API+'/jobs/'+j.id+'/report'));if(j.performance?.phase_seconds)links.append(link('Log',API+'/jobs/'+j.id+'/log'));}
       actions.append(links);row.append(actions);tbody.append(row);

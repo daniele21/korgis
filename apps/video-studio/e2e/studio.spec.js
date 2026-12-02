@@ -1,16 +1,22 @@
 const {test,expect}=require('@playwright/test');
 
-async function mockApi(page){
+async function mockApi(page,reference=false){
   const calls=[];
   let runtime={enabled:true,owned:false,status:'stopped',platform_supported:true};
-  let jobs=[];
+  let jobs=reference?[{id:'a'.repeat(32),status:'completed',created:Date.now(),request:{prompt:'fixed benchmark reference',width:512,height:288,video_frames:33,fps:24,seed:42},performance:{phase_seconds:{total:973.22,diffusion:411.27,video_vae:526.74}}}]:[];
+  let suites=[];
   await page.route('**/api/v1/**',async route=>{
     const url=new URL(route.request().url()),p=url.pathname,m=route.request().method();
     let data;
     if(p.endsWith('/runtime/start')){
       const payload=route.request().postDataJSON();calls.push(payload);
       runtime={...runtime,owned:true,status:'listening',startup_plan:{profile:payload.profile,backend_budget_gib:payload.force_low_memory?(payload.budget_gib??8):22,force_low_memory:!!payload.force_low_memory,prefetch:payload.prefetch,placement:{diffusion:'auto',te:'auto',vae:'auto'}}};data=runtime;
-    }else if(p.endsWith('/runtime/stop')){runtime={...runtime,owned:false,status:'stopped',startup_plan:null};data=runtime;}
+    }else if(p.endsWith('/benchmarks')&&m==='POST'){
+      const payload=route.request().postDataJSON();calls.push(payload);
+      const suite={id:'b'.repeat(32),created:Date.now(),source_job_id:payload.source_job_id,status:'pending',cases:payload.cases.map(config=>({config,status:'pending',job_id:null}))};suites=[suite];data=suite;
+    }else if(p.endsWith('/benchmarks/cancel')){suites[0].status='cancelled';data=suites[0];}
+    else if(p.endsWith('/benchmarks'))data={suites,busy:suites.some(s=>s.status==='pending'),enabled:true};
+    else if(p.endsWith('/runtime/stop')){runtime={...runtime,owned:false,status:'stopped',startup_plan:null};data=runtime;}
     else if(p.endsWith('/runtime'))data=runtime;
     else if(p.endsWith('/capabilities'))data={ready:runtime.owned,preview_modes:['none','proj']};
     else if(p.endsWith('/jobs')&&m==='POST'){
@@ -90,4 +96,20 @@ test('forced startup honors an explicit workspace budget',async({page})=>{
   await page.getByRole('button',{name:'Start anyway'}).click();
   await expect(page.locator('#runtime-summary')).toContainText('12 GiB');
   expect(calls.at(-1)).toMatchObject({budget_gib:12,force_low_memory:true});
+});
+
+
+test('Performance Lab submits a fixed reference and sequential matrix',async({page})=>{
+  const calls=await mockApi(page,true);
+  await page.goto('/');
+  await expect(page.getByRole('button',{name:'Start runtime'})).toBeEnabled();
+  await page.getByRole('button',{name:'Performance Lab',exact:true}).click();
+  await expect(page.locator('#lab-source')).toHaveValue('a'.repeat(32));
+  await expect(page.getByLabel('Trial budget')).toHaveCount(4);
+  await page.getByRole('button',{name:'Run benchmark'}).click();
+  await expect(page.locator('#lab-status')).toContainText('pending');
+  expect(calls.at(-1)).toMatchObject({source_job_id:'a'.repeat(32),force_low_memory:false});
+  expect(calls.at(-1).cases.map(c=>c.budget_gib)).toEqual([8,12,16,22]);
+  await page.getByRole('button',{name:'Cancel suite'}).click();
+  await expect(page.locator('#lab-status')).toContainText('cancelled');
 });

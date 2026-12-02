@@ -47,3 +47,21 @@ def test_truncated_log_is_unavailable(tmp_path):
     capture = begin_capture(log)
     log.write_text("new")
     assert finish_capture(capture, log, tmp_path)["status"] == "unavailable"
+
+
+def test_gpu_and_swap_parsers_preserve_unavailable():
+    import plistlib
+
+    from local_llm_server.video_performance import parse_gpu_utilization, parse_swap_counters
+
+    data = {"PerformanceStatistics": {"Device Utilization %": 75}}
+    assert parse_gpu_utilization(plistlib.dumps([data])) == 75
+    assert parse_gpu_utilization(plistlib.dumps([data, data])) is None
+    assert parse_gpu_utilization(plistlib.dumps([])) is None
+    assert parse_gpu_utilization(b"invalid") is None
+    assert parse_swap_counters("page size of 16384 bytes\nSwapins: 10.\nSwapouts: 20.\n") == {
+        "swapin_bytes": 163840, "swapout_bytes": 327680,
+    }
+    assert parse_swap_counters("page size of 16384 bytes\nSwapins: 0.\n") == {
+        "swapin_bytes": 0, "swapout_bytes": None,
+    }
