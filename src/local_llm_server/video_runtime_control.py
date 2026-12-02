@@ -57,14 +57,16 @@ class VideoRuntimeControl:
     def supported() -> bool:
         return platform.system() == "Darwin" and platform.machine() in ("arm64", "aarch64")
 
-    def start(self, profile: MemoryProfile, budget_gib: int | None, prefetch: bool | None) -> dict:
+    def start(self, profile: MemoryProfile, budget_gib: int | None, prefetch: bool | None,
+              *, force_low_memory: bool = False) -> dict:
         if not self.enabled or not self.supported():
             raise ValueError("Managed video runtime is disabled or unsupported. Enable it on Apple Silicon.")
         state = self.snapshot()
         if state["owned"] or state["status"] == "external":
             raise ValueError("Stop the existing video runtime first; external processes are never terminated by Korgis.")
-        plan = plan_memory(_observer_for_platform().snapshot(), profile, budget_gib, prefetch)
-        if plan.available_gib is None or plan.budget_gib > int(plan.available_gib) - plan.headroom_gib:
+        plan = plan_memory(_observer_for_platform().snapshot(), profile, budget_gib, prefetch,
+                           force_low_memory=force_low_memory)
+        if not plan.force_low_memory and (plan.available_gib is None or plan.budget_gib > int(plan.available_gib) - plan.headroom_gib):
             observed = "unavailable" if plan.available_gib is None else f"{plan.available_gib:.1f} GiB (host estimate)"
             raise ValueError(
                 f"Available memory: {observed}. Requested backend budget {plan.budget_gib} GiB "

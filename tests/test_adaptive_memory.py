@@ -78,3 +78,15 @@ def test_compression_is_observed_but_not_double_counted():
     assert plan.public()["compressed_logical_gib"] == 8
     assert any("Compressor occupies" in w for w in plan.warnings)
     assert any("swap occupancy" in w for w in plan.warnings)
+
+
+def test_forced_startup_uses_fixed_low_memory_plan():
+    plan = plan_memory(snapshot(32, 6), "performance", 22, True, force_low_memory=True)
+    assert plan.profile == "low-memory"
+    assert plan.budget_gib == 4
+    assert plan.prefetch is False
+    assert plan.public()["force_low_memory"] is True
+    assert "--disable-prefetch" in plan.arguments()
+    assert "diffusion=disk,te=disk,vae=cpu" in plan.arguments()
+    with pytest.raises(ValueError, match="physical RAM"):
+        plan_memory(snapshot(4, 2), force_low_memory=True)

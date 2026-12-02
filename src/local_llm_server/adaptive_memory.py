@@ -27,6 +27,7 @@ class MemoryPlan:
     compressed_physical_gib: float | None = None
     compressed_logical_gib: float | None = None
     swap_used_gib: float | None = None
+    force_low_memory: bool = False
 
     @property
     def placement(self) -> dict[str, str]:
@@ -55,6 +56,7 @@ class MemoryPlan:
             "compressed_physical_gib": self.compressed_physical_gib,
             "compressed_logical_gib": self.compressed_logical_gib,
             "swap_used_gib": self.swap_used_gib,
+            "force_low_memory": self.force_low_memory,
             "warnings": list(self.warnings), "scope": "startup_plan_not_effective_residency",
         }
 
@@ -65,6 +67,8 @@ def plan_memory(
     budget_gib: int | None = None,
     prefetch: bool | None = None,
     headroom_gib: int = 4,
+    *,
+    force_low_memory: bool = False,
 ) -> MemoryPlan:
     if profile not in PROFILES:
         raise ValueError("Unknown memory profile.")
@@ -88,6 +92,13 @@ def plan_memory(
         warnings.append(f"Compressor occupies {compressed_physical:.1f} GiB of physical RAM; compression savings are already reflected in availability.")
     if swap is not None and swap > 0:
         warnings.append(f"Current swap occupancy: {swap:.1f} GiB. This is not a swap rate; monitor pressure and consider low-memory streaming if swapping increases.")
+    if force_low_memory:
+        if total_gib is None or total_gib < 8:
+            raise ValueError("Forced low-memory startup requires at least 8 GiB of observed physical RAM.")
+        # Explicit override of the availability gate, not extra physical memory.
+        # Fixed conservative settings prevent a forced launch of a resident model.
+        profile, budget_gib, prefetch = "low-memory", 4, False
+        warnings.append("Forced startup: the normal available-memory admission check is bypassed. Native allocations can still fail, and macOS may swap heavily or become unresponsive.")
     if budget_gib is None:
         if ceiling is None:
             raise ValueError("Memory observation unavailable; specify an explicit budget.")
@@ -113,4 +124,4 @@ def plan_memory(
         warnings.append("Available memory is unobserved.")
     return MemoryPlan(profile, budget_gib, prefetch if prefetch is not None else profile != "low-memory",
                       headroom_gib, available_gib, total_gib, tuple(warnings),
-                      compressed_physical, compressed_logical, swap)
+                      compressed_physical, compressed_logical, swap, force_low_memory)

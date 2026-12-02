@@ -38,13 +38,14 @@ function renderRuntime(){
   const connection=$('connection');connection.dataset.state=!state.connected?'error':ready?'ready':owned?'loading':'idle';
   set('connection-label',!state.connected?'Backend disconnected':ready?'Runtime connected':owned?'Runtime starting':r?.status==='external'?'External runtime':'Runtime stopped');
   const p=r?.startup_plan;
-  set('runtime-summary',p?'Q4 GGUF · Metal · '+p.profile+' · '+p.backend_budget_gib+' GiB':r?.error||'Q4 GGUF · Metal · '+(r?.status==='external'?'External process — stop manually':'Next startup: '+state.profile.profile+(state.profile.budget_gib?' · '+state.profile.budget_gib+' GiB':' · auto budget')));
+  set('runtime-summary',p?'Q4 GGUF · Metal · '+(p.force_low_memory?'Forced startup · ':'')+p.profile+' · '+p.backend_budget_gib+' GiB':r?.error||'Q4 GGUF · Metal · '+(r?.status==='external'?'External process — stop manually':'Next startup: '+state.profile.profile+(state.profile.budget_gib?' · '+state.profile.budget_gib+' GiB':' · auto budget')));
   $('start').disabled=!state.connected||!enabled||!r?.platform_supported||owned||r?.status==='external'||active()||state.busy;
+  $('force-start').disabled=$('start').disabled;
   $('stop').disabled=!state.connected||!owned||active()||state.busy;
   $('recover').hidden=!enabled||owned||r?.status==='external'||!active();
   $('recover').disabled=state.busy||!state.connected;
   $('preview').disabled=!state.caps?.preview_modes?.includes('proj');if($('preview').disabled)$('preview').checked=false;
-  set('placement-note',p?'Startup plan · not measured residency':'No owned runtime plan.');
+  set('placement-note',p?(p.force_low_memory?'Forced startup · normal memory gate bypassed. ':'')+'Startup plan · not measured residency':'No owned runtime plan.');
   const values=p?.placement||{};
   [...$('placement').querySelectorAll('dd')].forEach((el,i)=>el.textContent=values[['diffusion','te','vae'][i]]??'—');
 }
@@ -146,6 +147,7 @@ $('cancel').addEventListener('click',()=>{const j=selected();if(j)mutate(()=>api
 $('reuse').addEventListener('click',()=>{const j=selected();if(!j)return;const r=j.request;$('prompt').value=r.prompt;$('seed').value=Math.max(0,r.seed);$('width').value=r.width;$('height').value=r.height;$('frames').value=r.video_frames;$('fps').value=r.fps;$('preset').value='custom';$('decoder').value='custom';$('spatial').checked=r.spatial_tiling??true;$('temporal').checked=r.temporal_tiling??true;$('tile').value=r.tile_size??256;$('overlap').value=r.tile_overlap??.5;$('preview').checked=!!r.preview&&!$('preview').disabled;document.querySelector('[name=mode][value="'+(j.has_starting_image?'image':'text')+'"]').checked=true;$('image').value='';imageFile(null);set('create-error',j.has_starting_image?'Select the original starting frame again.':r.seed===-1?'Original seed was random and is not recorded.':'');syncForm();$('prompt').focus();});
 $('filter').addEventListener('change',renderHistory);
 $('start').addEventListener('click',()=>mutate(()=>api('/runtime/start',state.profile)));
+$('force-start').addEventListener('click',()=>{if(confirm('Start despite low memory? Uses disk streaming, a 4 GiB backend budget and no prefetch. macOS may swap heavily, freeze or fail the generation. Save other work first.'))mutate(()=>api('/runtime/start',{profile:'low-memory',budget_gib:4,prefetch:false,force_low_memory:true}));});
 $('stop').addEventListener('click',()=>mutate(()=>api('/runtime/stop',{})));
 $('recover').addEventListener('click',()=>{if(confirm('Mark unfinished jobs as lost? Saved videos will remain.'))mutate(()=>api('/runtime/recover',{}));});
 $('runtime-settings').addEventListener('click',openMemory);$('edit-memory').addEventListener('click',openMemory);

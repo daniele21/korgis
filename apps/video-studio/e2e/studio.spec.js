@@ -9,7 +9,7 @@ async function mockApi(page){
     let data;
     if(p.endsWith('/runtime/start')){
       const payload=route.request().postDataJSON();calls.push(payload);
-      runtime={...runtime,owned:true,status:'listening',startup_plan:{profile:payload.profile,backend_budget_gib:22,prefetch:payload.prefetch,placement:{diffusion:'auto',te:'auto',vae:'auto'}}};data=runtime;
+      runtime={...runtime,owned:true,status:'listening',startup_plan:{profile:payload.profile,backend_budget_gib:payload.force_low_memory?4:22,force_low_memory:!!payload.force_low_memory,prefetch:payload.prefetch,placement:{diffusion:'auto',te:'auto',vae:'auto'}}};data=runtime;
     }else if(p.endsWith('/runtime/stop')){runtime={...runtime,owned:false,status:'stopped',startup_plan:null};data=runtime;}
     else if(p.endsWith('/runtime'))data=runtime;
     else if(p.endsWith('/capabilities'))data={ready:runtime.owned,preview_modes:['none','proj']};
@@ -63,4 +63,19 @@ test('responsive layout and theme remain usable',async({page})=>{
   await expect(page.getByRole('dialog')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).not.toBeVisible();
+});
+
+
+test('forced low-memory startup requires explicit confirmation',async({page})=>{
+  const calls=await mockApi(page);
+  await page.goto('/');
+  const force=page.getByRole('button',{name:'Start anyway'});
+  await expect(force).toBeEnabled();
+  page.once('dialog',d=>d.dismiss());
+  await force.click();
+  expect(calls).toHaveLength(0);
+  page.once('dialog',d=>d.accept());
+  await force.click();
+  await expect(page.locator('#runtime-summary')).toContainText('Forced startup');
+  expect(calls.at(-1)).toMatchObject({profile:'low-memory',budget_gib:4,prefetch:false,force_low_memory:true});
 });

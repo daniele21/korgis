@@ -37,3 +37,40 @@ def test_runtime_mutation_requires_loopback(monkeypatch, tmp_path):
     client = TestClient(app)
     assert client.post("/api/v1/video-studio/runtime/start", json={}).status_code == 403
     assert client.post("/api/v1/video-studio/runtime/stop", json={}).status_code == 403
+
+
+def test_forced_start_bypasses_only_available_memory_gate(monkeypatch, tmp_path):
+    from local_llm_server import video_runtime_control as module
+    from local_llm_server.adaptive_memory import GIB
+    from local_llm_server.resources import ResourceValue, ResourceValueSource, SystemResourceSnapshot
+
+    def value(gib):
+        return ResourceValue(gib * GIB, ResourceValueSource.MEASURED, "bytes")
+
+    observer = Mock()
+    observer.snapshot.return_value = SystemResourceSnapshot(0, "darwin", value(32), value(6))
+    monkeypatch.setattr(module, "_observer_for_platform", lambda: observer)
+    control = VideoRuntimeControl(8095, tmp_path, enabled=True)
+    monkeypatch.setattr(control, "supported", lambda: True)
+    monkeypatch.setattr(control, "port_open", lambda: False)
+    monkeypatch.setattr(module, "resolve_sd_server_binary", lambda _: tmp_path / "sd-server")
+    launcher = Mock(return_value=["sd-server"])
+    monkeypatch.setattr(module, "launch_command", launcher)
+    sock = Mock()
+    sock.__enter__ = Mock(return_value=sock)
+    sock.__exit__ = Mock(return_value=False)
+    monkeypatch.setattr(module.socket, "socket", lambda: sock)
+    process = Mock()
+    process.poll.return_value = None
+    spawn = Mock(return_value=process)
+    monkeypatch.setattr(module.subprocess, "Popen", spawn)
+    with pytest.raises(ValueError, match="Insufficient memory"):
+        control.start("automatic", None, True)
+    spawn.assert_not_called()
+    result = control.start("automatic", None, True, force_low_memory=True)
+    assert result["owned"]
+    assert result["startup_plan"]["force_low_memory"]
+    assert result["startup_plan"]["backend_budget_gib"] == 4
+    assert result["startup_plan"]["prefetch"] is False
+    spawn.assert_called_once()
+    control.close()
