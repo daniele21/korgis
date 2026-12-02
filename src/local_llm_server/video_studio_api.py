@@ -28,6 +28,8 @@ from pydantic import BaseModel, Field
 from .adaptive_memory import MemoryProfile, plan_memory
 from .resource_observation import _observer_for_platform
 from .video_runtime_control import VideoRuntimeControl
+from .video_benchmark import BenchmarkLab, BenchmarkRequest
+from .video_performance import begin_capture, sample_capture, finish_capture
 
 MODEL = "ltx-2.5-distilled-gguf-q4"
 SIGMAS = [1, .99375, .9875, .98125, .975, .909375, .725, .421875, 0]
@@ -181,6 +183,8 @@ def public_job(job: dict) -> dict:
     result["has_starting_image"] = bool(job["request"].get("init_image"))
     if job.get("preview"):
         result["preview"] = job["preview"]
+    if job.get("performance"):
+        result["performance"] = {k: v for k, v in job["performance"].items() if k != "samples"}
     return result
 
 
@@ -235,8 +239,22 @@ def install_video_studio_api(application: FastAPI) -> FastAPI:
     store = VideoStore(Path(os.getenv("KORGIS_VIDEO_STUDIO_DIR", "~/.local-llm/video-studio")).expanduser())
     control = VideoRuntimeControl(int(enabled or 8095), store.root, enabled=managed)
     application.state.video_runtime_control = control
+    lab = BenchmarkLab(store.root)
+    captures: dict[str, dict] = {}
     stopping = threading.Event()
     previous_lifespan = application.router.lifespan_context
+
+    def observe_job(job):
+        capture = captures.get(job["id"])
+        if capture is not None:
+            process = control.process
+            sample_capture(capture, process.pid if process is not None else None)
+        updated = observe(store, native, job)
+        if updated["status"] in TERMINAL and capture is not None:
+            updated["performance"] = finish_capture(capture, control.log_path, store.path(job["id"]))
+            captures.pop(job["id"], None)
+            store.save(updated)
+        return updated
 
     def collect():
         while not stopping.wait(2):
@@ -250,15 +268,21 @@ def install_video_studio_api(application: FastAPI) -> FastAPI:
                         return
                     if job["status"] not in TERMINAL:
                         try:
-                            observe(store, native, job)
+                            observe_job(job)
                         except (HTTPException, OSError, ValueError):
                             # A temporary outage is not a terminal job state.
                             continue
+                if managed and lab.busy and not stopping.is_set():
+                    lab.tick(control=control, get_job=store.get,
+                             submit=lambda payload: submit_job(VideoRequest(**payload), benchmark=True),
+                             request_cancel=cancel_job, validate_ready=validate_ready)
 
     @asynccontextmanager
     async def lifespan(app):
         async with previous_lifespan(app) as state:
             stopping.clear()
+            if managed:
+                lab.recover()
             worker = None
             if native is not None:
                 worker = threading.Thread(target=collect, name="video-collector", daemon=True)
@@ -274,6 +298,8 @@ def install_video_studio_api(application: FastAPI) -> FastAPI:
                 finally:
                     if worker is not None:
                         worker.join(timeout=5)
+                    if managed and (worker is None or not worker.is_alive()):
+                        lab.interrupt()
 
     application.router.lifespan_context = lifespan
 
@@ -299,6 +325,8 @@ def install_video_studio_api(application: FastAPI) -> FastAPI:
     def start_runtime(payload: RuntimeStartRequest, request: APIRequest):
         require_loopback(request)
         with store.lock:
+            if lab.busy:
+                raise HTTPException(409, "Performance Lab owns the runtime until the suite finishes.")
             if stopping.is_set() or getattr(application.state, "shutdown", False):
                 raise HTTPException(503, "Video Studio is shutting down.")
             if any(j["status"] not in TERMINAL for j in store.list()):
@@ -316,6 +344,8 @@ def install_video_studio_api(application: FastAPI) -> FastAPI:
     def stop_runtime(request: APIRequest):
         require_loopback(request)
         with store.lock:
+            if lab.busy:
+                raise HTTPException(409, "Cancel the benchmark suite before stopping its runtime.")
             if not control.snapshot()["owned"]:
                 raise HTTPException(409, "No owned runtime to stop. External processes are not managed.")
             if any(j["status"] not in TERMINAL for j in store.list()):
@@ -327,6 +357,8 @@ def install_video_studio_api(application: FastAPI) -> FastAPI:
     def recover_runtime(request: APIRequest):
         require_loopback(request)
         with store.lock:
+            if lab.busy:
+                raise HTTPException(409, "A benchmark suite is active.")
             if not managed or control.snapshot()["owned"] or control.port_open():
                 raise HTTPException(409, "Recovery is allowed only with a stopped managed runtime.")
             lost = 0
@@ -378,8 +410,11 @@ def install_video_studio_api(application: FastAPI) -> FastAPI:
         with store.lock:
             return {"jobs": [public_job(job) for job in store.list()]}
 
-    @application.post("/api/v1/video-studio/jobs", status_code=202, tags=["Video Studio"])
-    def submit(req: VideoRequest):
+    def validate_ready():
+        if not capabilities()["ready"]:
+            raise ValueError("Native runtime does not advertise video/WebM capability.")
+
+    def submit_job(req: VideoRequest, *, benchmark=False):
         try:
             payload = native_payload(req)
         except ValueError as exc:
@@ -391,8 +426,19 @@ def install_video_studio_api(application: FastAPI) -> FastAPI:
         if req.preview and "proj" not in caps.get("preview_modes", []):
             raise HTTPException(422, "Native projected previews are not supported.")
         with store.lock:
+            if stopping.is_set():
+                raise HTTPException(503, "Video Studio is shutting down.")
+            if lab.busy and not benchmark:
+                raise HTTPException(409, "Performance Lab is running; manual generation is locked.")
             if managed and not control.snapshot()["owned"]:
                 raise HTTPException(409, "Start the owned runtime in Video Studio first.")
+            # Native logs have no reliable job ID. Only attribute an exclusive slice.
+            concurrent = [j for j in store.list() if j["status"] not in TERMINAL]
+            for previous in concurrent:
+                if captures.pop(previous["id"], None) is not None:
+                    previous["performance"] = {"status": "unavailable", "reason": "Overlapping queued jobs prevent reliable log attribution."}
+                    store.save(previous)
+            capture = begin_capture(control.log_path) if managed and not concurrent else None
             data = adapter.call("/sdcpp/v1/vid_gen", payload)
             upstream = data.get("id", "")
             if not isinstance(upstream, str) or not NATIVE_ID.fullmatch(upstream):
@@ -402,26 +448,38 @@ def install_video_studio_api(application: FastAPI) -> FastAPI:
                    "started": None, "completed": None, "queue_position": None,
                    "result": None, "error": None, "cancel_requested": False,
                    "startup_plan": control.plan if managed else None}
+            if capture is not None:
+                captures[job["id"]] = capture
+            elif managed:
+                job["performance"] = {"status": "unavailable", "reason": "No exclusive native log capture."}
             store.save(job)
             return public_job(job)
+
+    @application.post("/api/v1/video-studio/jobs", status_code=202, tags=["Video Studio"])
+    def submit(req: VideoRequest):
+        return submit_job(req)
 
     @application.get("/api/v1/video-studio/jobs/{job_id}", tags=["Video Studio"])
     def detail(job_id: str):
         with store.lock:
             job = store.get(job_id)
             if job["status"] not in TERMINAL:
-                job = observe(store, engine(), job)
+                job = observe_job(job)
             return public_job(job)
+
+    def cancel_job(job):
+        if job["status"] not in TERMINAL:
+            data = engine().call("/sdcpp/v1/jobs/" + job["native_id"] + "/cancel", {})
+            job["cancel_requested"] = bool(data.get("cancel_requested", True))
+            store.save(job)
+        return public_job(job)
 
     @application.post("/api/v1/video-studio/jobs/{job_id}/cancel", tags=["Video Studio"])
     def cancel(job_id: str):
         with store.lock:
-            job = store.get(job_id)
-            if job["status"] not in TERMINAL:
-                data = engine().call("/sdcpp/v1/jobs/" + job["native_id"] + "/cancel", {})
-                job["cancel_requested"] = bool(data.get("cancel_requested", True))
-                store.save(job)
-            return public_job(job)
+            if lab.busy:
+                raise HTTPException(409, "Cancel the benchmark suite from Performance Lab.")
+            return cancel_job(store.get(job_id))
 
     @application.get("/api/v1/video-studio/jobs/{job_id}/content", tags=["Video Studio"])
     def content(job_id: str):
@@ -431,5 +489,58 @@ def install_video_studio_api(application: FastAPI) -> FastAPI:
             if job["status"] != "completed" or not path.is_file():
                 raise HTTPException(404, "Video is not available.")
             return FileResponse(path, media_type="video/webm")
+
+    @application.get("/api/v1/video-studio/benchmarks", tags=["Video Studio"])
+    def benchmarks(request: APIRequest):
+        require_loopback(request)
+        with store.lock:
+            return {"suites": lab.history(), "busy": lab.busy, "enabled": managed}
+
+    @application.post("/api/v1/video-studio/benchmarks", status_code=202, tags=["Video Studio"])
+    def start_benchmark(req: BenchmarkRequest, request: APIRequest):
+        require_loopback(request)
+        with store.lock:
+            if not managed or not control.supported() or stopping.is_set():
+                raise HTTPException(409, "Performance Lab requires the managed Apple Silicon runtime.")
+            if lab.busy or control.snapshot()["owned"] or control.port_open():
+                raise HTTPException(409, "Stop the runtime before starting a cold benchmark suite.")
+            if any(j["status"] not in TERMINAL for j in store.list()):
+                raise HTTPException(409, "Finish or recover existing jobs first.")
+            manager = getattr(application.state, "runtime_manager", None)
+            if manager is not None and manager.list():
+                raise HTTPException(409, "Unload other Korgis models first.")
+            source = store.get(req.source_job_id)
+            if source["status"] != "completed" or source["request"]["seed"] < 0:
+                raise HTTPException(422, "Select a completed job with a fixed seed.")
+            if req.force_low_memory and any(c.profile != "low-memory" or c.prefetch for c in req.cases):
+                raise HTTPException(422, "Forced suites require low-memory placement and disabled prefetch.")
+            return lab.create(req)
+
+    @application.post("/api/v1/video-studio/benchmarks/cancel", tags=["Video Studio"])
+    def cancel_benchmark(request: APIRequest):
+        require_loopback(request)
+        with store.lock:
+            try:
+                return lab.cancel()
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from exc
+
+    @application.get("/api/v1/video-studio/jobs/{job_id}/report", tags=["Video Studio"])
+    def performance_report(job_id: str, request: APIRequest):
+        require_loopback(request)
+        with store.lock:
+            job = store.get(job_id)
+            data = public_job(job)
+            data["performance"] = job.get("performance")
+            return data
+
+    @application.get("/api/v1/video-studio/jobs/{job_id}/log", tags=["Video Studio"])
+    def performance_log(job_id: str, request: APIRequest):
+        require_loopback(request)
+        with store.lock:
+            path = store.path(job_id) / "runtime.log"
+            if not path.is_file():
+                raise HTTPException(404, "No attributed native log for this job.")
+            return FileResponse(path, media_type="text/plain", filename=job_id + ".log")
 
     return application

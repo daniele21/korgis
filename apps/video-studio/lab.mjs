@@ -1,0 +1,106 @@
+const $=id=>document.getElementById(id);
+const API='/api/v1/video-studio';
+const activeStates=new Set(['pending','starting','running','cancelling']);
+const seconds=v=>typeof v==='number'?v.toFixed(1)+' s':'—';
+const gib=v=>typeof v==='number'?(v/2**30).toFixed(1)+' GiB':'—';
+const set=(id,v)=>{if($(id).textContent!==String(v))$(id).textContent=v;};
+const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e;};
+const option=(v,t)=>{const e=el('option',t);e.value=v;return e;};
+const choose=(items,value,label)=>{const e=el('select');e.setAttribute('aria-label',label);for(const [v,t] of items)e.append(option(v,t));e.value=value;return e;};
+function link(text,url){const a=el('a',text,'text-btn');a.href=url;a.download='';return a;}
+function timeOf(j){return j?.performance?.phase_seconds?.total;}
+export function renderPhaseReport(job){
+  const report=job?.performance,phases=report?.phase_seconds;
+  $('phase-report').hidden=!report;
+  if(!report)return;
+  $('job-report').href=API+'/jobs/'+job.id+'/report';
+  $('job-log').href=API+'/jobs/'+job.id+'/log';
+  $('job-log').hidden=!phases;
+  const bars=$('phase-bars');bars.replaceChildren();
+  if(!phases){bars.append(el('p',report.reason||'Native timings unavailable.','hint'));return;}
+  for(const [key,name] of [['text_encoding','Text encoder'],['diffusion','Diffusion'],['audio_vae','Audio VAE'],['video_vae','Video VAE']]){
+    if(typeof phases[key]!=='number')continue;
+    const row=el('div',null,'phase-line');const track=el('div',null,'phase-track');const progress=el('progress');
+    progress.max=Math.max(phases.total||0,phases[key],1);progress.value=phases[key];progress.setAttribute('aria-label',name+' duration');track.append(progress);
+    row.append(el('span',name),track,el('strong',seconds(phases[key])));bars.append(row);
+  }
+  bars.append(el('p','Native total: '+seconds(phases.total)+' · samples: '+(report.sample_count??0),'hint'));
+}
+export function createLab({state,api,active,selected,refresh,selectJob}){
+  let data={suites:[],busy:false,enabled:false},selectedSuite='',saving=false;
+  const cases=$('lab-cases');
+  function addCase(budget=8,decoder='safe',profile='low-memory',prefetch=false){
+    if(cases.children.length>=12)return;
+    const row=el('tr');
+    const p=choose([['low-memory','Disk streaming'],['automatic','Auto-fit'],['performance','Resident diffusion']],profile,'Trial memory profile');
+    const b=el('input');b.type='number';b.min=4;b.max=22;b.value=budget;b.setAttribute('aria-label','Trial budget');
+    const d=choose([['safe','Spatial + temporal'],['temporal','Temporal only'],['full','Full decode'],['tile384','384 tile + temporal'],['tile512','512 tile + temporal']],decoder,'Trial decoder');
+    const f=el('input');f.type='checkbox';f.checked=prefetch;f.setAttribute('aria-label','Trial prefetch');
+    const remove=el('button','Remove','text-btn');remove.type='button';remove.onclick=()=>{row.remove();render();};
+    for(const node of [p,b,d,f,remove]){const cell=el('td');cell.append(node);row.append(cell);}
+    row.controls={p,b,d,f,remove};cases.append(row);
+    for(const node of [p,b,d,f])node.addEventListener('change',render);
+    render();
+  }
+  function payload(){
+    return [...cases.children].map((row,i)=>{
+      const {p,b,d,f}=row.controls,mode=d.value;
+      return {label:'Trial '+(i+1),profile:p.value,budget_gib:Number(b.value),prefetch:f.checked,
+        spatial_tiling:mode==='safe'||mode.startsWith('tile'),temporal_tiling:mode!=='full',
+        tile_size:mode==='tile384'?384:mode==='tile512'?512:256,tile_overlap:.5};
+    });
+  }
+  function fillSources(){
+    const source=$('lab-source'),old=source.value,available=state.jobs.filter(j=>j.status==='completed'&&j.request.seed>=0);
+    const signature=available.map(j=>j.id).join(',');
+    if(source.dataset.signature!==signature){source.dataset.signature=signature;source.replaceChildren(option('','Choose a completed generation'));for(const j of available)source.append(option(j.id,j.request.prompt.slice(0,80)+' · '+j.request.width+'×'+j.request.height+' · seed '+j.request.seed));source.value=available.some(j=>j.id===old)?old:'';}
+    const j=state.jobs.find(j=>j.id===source.value);
+    set('lab-source-info',j?j.request.video_frames+' frames · '+j.request.fps+' fps · fixed seed '+j.request.seed+' · original starting image retained if present':'Select a completed generation with a fixed seed.');
+  }
+  function results(){
+    const history=$('lab-history'),signature=data.suites.map(s=>s.id).join(',');
+    if(history.dataset.signature!==signature){history.dataset.signature=signature;history.replaceChildren(option('','Choose a suite'));for(const s of data.suites)history.append(option(s.id,new Date(s.created).toLocaleString()));}
+    if(!data.suites.some(s=>s.id===selectedSuite))selectedSuite=data.suites[0]?.id||'';
+    history.value=selectedSuite;
+    const suite=data.suites.find(s=>s.id===selectedSuite);const tbody=$('lab-results');tbody.replaceChildren();
+    if(!suite){set('lab-status','No suites yet.');set('lab-best','—');set('lab-speedup','—');set('lab-done','—');return;}
+    set('lab-status',suite.status+(suite.error?' · '+suite.error:'')+' · cold runtime / shared OS cache');
+    const runs=suite.cases.map(c=>({c,j:state.jobs.find(j=>j.id===c.job_id)}));
+    const completed=runs.filter(({j})=>j?.status==='completed'),measured=completed.filter(({j})=>typeof timeOf(j)==='number');
+    const best=measured.length?Math.min(...measured.map(({j})=>timeOf(j))):null;
+    const reference=state.jobs.find(j=>j.id===suite.source_job_id);
+    const baseline=timeOf(reference);
+    set('lab-best',seconds(best));set('lab-speedup',best>0&&baseline>0?(baseline/best).toFixed(2)+'×':'—');
+    set('lab-done',completed.length+' / '+runs.length);
+    for(const {c,j} of runs){
+      const row=el('tr');const cfg=c.config,ph=j?.performance?.phase_seconds||{},load=j?.performance?.tensor_loading?.diffusion?.operations;
+      const decoder=cfg.spatial_tiling?'tile '+cfg.tile_size:cfg.temporal_tiling?'temporal':'full';
+      const title=cfg.label+' · '+cfg.budget_gib+' GiB · '+cfg.profile+' · '+decoder+(cfg.prefetch?' · prefetch':'');
+      for(const value of [title,c.status,seconds(ph.total),seconds(ph.text_encoding),seconds(ph.diffusion),seconds(ph.video_vae),load??'—',gib(j?.performance?.min_available_memory_bytes)])row.append(el('td',value));
+      const actions=el('td');const links=el('div',null,'lab-links');
+      if(j){const view=el('button','View','text-btn');view.onclick=()=>{selectJob(j.id);$('lab-dialog').close();};links.append(view,link('JSON',API+'/jobs/'+j.id+'/report'));if(j.performance?.phase_seconds)links.append(link('Log',API+'/jobs/'+j.id+'/log'));}
+      actions.append(links);row.append(actions);tbody.append(row);
+    }
+  }
+  function render(){
+    if(!$('lab-dialog').open)return;
+    fillSources();results();
+    const busy=data.busy||saving,force=$('lab-force').checked;
+    for(const row of cases.children){const {p,b,d,f,remove}=row.controls;if(force){p.value='low-memory';f.checked=false;}p.disabled=busy||force;f.disabled=busy||force;b.disabled=d.disabled=remove.disabled=busy;}
+    const rows=payload(),valid=rows.length&&rows.every(c=>Number.isInteger(c.budget_gib)&&c.budget_gib>=4&&c.budget_gib<=22);
+    const ready=state.connected&&data.enabled&&state.runtime?.enabled&&!state.runtime?.owned&&state.runtime?.status!=='external'&&!active();
+    $('lab-run').disabled=busy||!ready||!$('lab-source').value||!valid;
+    $('lab-cancel').disabled=!data.busy||saving;
+    $('lab-add').disabled=busy||rows.length>=12;$('lab-source').disabled=busy;$('lab-force').disabled=busy;
+    set('lab-ready',busy?'Suite owns the runtime.':!ready?'Stop runtime and finish/recover existing jobs first.':'Ready for sequential trials.');
+  }
+  $('open-lab').onclick=()=>{$('lab-dialog').showModal();fillSources();if(selected()?.status==='completed'&&selected().request.seed>=0)$('lab-source').value=selected().id;render();};
+  $('close-lab').onclick=()=>$('lab-dialog').close();
+  $('lab-source').onchange=render;$('lab-force').onchange=render;
+  $('lab-history').onchange=()=>{selectedSuite=$('lab-history').value;results();};
+  $('lab-add').onclick=()=>addCase(12);
+  $('lab-run').onclick=async()=>{if($('lab-run').disabled)return;if($('lab-force').checked&&!confirm('Bypass available-memory admission for all selected streaming trials? Save other work.'))return;saving=true;render();set('lab-error','');try{const suite=await api('/benchmarks',{source_job_id:$('lab-source').value,cases:payload(),force_low_memory:$('lab-force').checked});data={...data,busy:true,suites:[suite,...data.suites]};selectedSuite=suite.id;}catch(e){set('lab-error',e.message);}finally{saving=false;render();refresh();}};
+  $('lab-cancel').onclick=async()=>{saving=true;render();try{await api('/benchmarks/cancel',{});}catch(e){set('lab-error',e.message);}finally{saving=false;render();refresh();}};
+  addCase(8);addCase(12);addCase(16);addCase(22);
+  return {get busy(){return data.busy||saving;},update(value){data=value;if(data.busy){const active=data.suites.find(s=>activeStates.has(s.status));if(active)selectedSuite=active.id;}},render};
+}

@@ -1,4 +1,5 @@
 import {terminal,frameCounts,validateOutput,statusLabel,elapsed,decoderName} from './model.mjs';
+import {createLab,renderPhaseReport} from './lab.mjs';
 const $=id=>document.getElementById(id);
 const set=(id,v)=>{const e=$(id);if(e.textContent!==String(v??'—'))e.textContent=String(v??'—');};
 const API='/api/v1/video-studio';
@@ -12,6 +13,7 @@ const request=async(path,body)=>{
 const api=(p,b)=>request(API+p,b);
 const mode=()=>document.querySelector('[name=mode]:checked').value;
 const active=()=>state.jobs.some(j=>!terminal.has(j.status));
+const lab=createLab({state,api,active,selected,refresh:()=>refresh(),selectJob:id=>{state.selected=id;renderSelection();renderHistory();}});
 const selected=()=>state.jobs.find(j=>j.id===state.selected);
 const num=id=>Number($(id).value);
 const output=()=>({width:num('width'),height:num('height'),video_frames:num('frames'),fps:num('fps')});
@@ -28,7 +30,7 @@ function syncForm(){
   set('output-summary',o.width+' × '+o.height+' · '+o.video_frames+' frames');
   set('duration',(o.video_frames/o.fps).toFixed(2)+' s');
   $('output-summary').parentElement.dataset.invalid=String(!!err);
-  const ready=state.connected&&state.caps?.ready&&(!state.runtime?.enabled||state.runtime?.owned);
+  const ready=state.connected&&state.caps?.ready&&!lab.busy&&(!state.runtime?.enabled||state.runtime?.owned);
   $('generate').disabled=!ready||state.busy||!!err||!$('prompt').value.trim()||imageMode&&!state.image;
   set('generate-hint',err||(!ready?'Start the local runtime to generate.':imageMode&&!state.image?'Choose a starting frame.':'Jobs run in the native queue. You can continue composing.'));
   $('generate').firstChild.textContent=active()?'Queue video ':'Generate video ';
@@ -39,9 +41,9 @@ function renderRuntime(){
   set('connection-label',!state.connected?'Backend disconnected':ready?'Runtime connected':owned?'Runtime starting':r?.status==='external'?'External runtime':'Runtime stopped');
   const p=r?.startup_plan;
   set('runtime-summary',p?'Q4 GGUF · Metal · '+(p.force_low_memory?'Forced startup · ':'')+p.profile+' · '+p.backend_budget_gib+' GiB':r?.error||'Q4 GGUF · Metal · '+(r?.status==='external'?'External process — stop manually':'Next startup: '+state.profile.profile+(state.profile.budget_gib?' · '+state.profile.budget_gib+' GiB':' · auto budget')));
-  $('start').disabled=!state.connected||!enabled||!r?.platform_supported||owned||r?.status==='external'||active()||state.busy;
+  $('start').disabled=!state.connected||!enabled||!r?.platform_supported||owned||r?.status==='external'||active()||state.busy||lab.busy;
   $('force-start').disabled=$('start').disabled;
-  $('stop').disabled=!state.connected||!owned||active()||state.busy;
+  $('stop').disabled=!state.connected||!owned||active()||state.busy||lab.busy;
   $('recover').hidden=!enabled||owned||r?.status==='external'||!active();
   $('recover').disabled=state.busy||!state.connected;
   $('preview').disabled=!state.caps?.preview_modes?.includes('proj');if($('preview').disabled)$('preview').checked=false;
@@ -77,7 +79,7 @@ function renderSelection(){
   $('progress').hidden=!(j?.status==='generating'&&pv?.total_steps);if(pv?.total_steps)$('progress').value=100*pv.step/pv.total_steps;
   set('job-note',j?.status==='queued'?'Waiting in the native queue.':j?.status==='generating'?'Native job active. Sampling progress does not include VAE decoding.':j?.result?'Saved locally · '+j.result.fps+' fps':'');
   set('job-error',j?.error?(typeof j.error==='string'?j.error:j.error.message||JSON.stringify(j.error)):'');
-  $('reuse').disabled=!j;$('cancel').disabled=!state.connected||!j||terminal.has(j.status)||j.cancel_requested||state.busy;$('download').hidden=j?.status!=='completed';
+  $('reuse').disabled=!j;$('cancel').disabled=!state.connected||!j||terminal.has(j.status)||j.cancel_requested||state.busy||lab.busy;$('download').hidden=j?.status!=='completed';
   const stage=$('stage'),key=j?j.id+':'+j.status:'empty';
   if(stage.dataset.key!==key){
     stage.dataset.key=key;
@@ -85,17 +87,19 @@ function renderSelection(){
     else{const panel=document.createElement('div');panel.className='empty-stage';const h=document.createElement('h3');h.textContent=j?statusLabel(j):'Your next video starts here';const p=document.createElement('p');p.textContent=j?.status==='generating'?'Generation is running locally. You can prepare another job.':j?.status==='queued'?'Waiting for the previous job to complete.':j?'See the generation details below.':'Write a prompt and start a local generation.';panel.append(h,p);stage.replaceChildren(panel);}
   }
   if(j?.status==='completed')$('download').href=API+'/jobs/'+j.id+'/content';
+  renderPhaseReport(j);
   const config=j?[decoderName(j.request),j.request.seed,j.startup_plan?.profile||'Not recorded']:['—','—','—'];
   [...$('job-config').querySelectorAll('dd')].forEach((e,i)=>e.textContent=config[i]);
 }
-function render(){renderRuntime();renderHistory();renderSelection();syncForm();}
+function render(){lab.render();renderRuntime();renderHistory();renderSelection();syncForm();}
 async function refresh(){
   if(state.polling||state.busy)return;state.polling=true;const revision=state.revision;
   try{
-    const [runtime,caps,data]=await Promise.all([api('/runtime'),api('/capabilities'),api('/jobs')]);
+    const [runtime,caps,data,benchmarks]=await Promise.all([api('/runtime'),api('/capabilities'),api('/jobs'),api('/benchmarks').catch(()=>null)]);
     if(revision===state.revision){
       const wasDisconnected=!state.connected;
       state.runtime=runtime;state.caps=caps;state.jobs=data.jobs;state.connected=true;
+      if(benchmarks)lab.update(benchmarks);
       if(wasDisconnected)set('runtime-error','');
       if(!selected())state.selected=state.jobs[0]?.id||null;
       render();
