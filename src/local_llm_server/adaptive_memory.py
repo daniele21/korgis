@@ -24,6 +24,9 @@ class MemoryPlan:
     available_gib: float | None
     total_gib: float | None
     warnings: tuple[str, ...]
+    compressed_physical_gib: float | None = None
+    compressed_logical_gib: float | None = None
+    swap_used_gib: float | None = None
 
     @property
     def placement(self) -> dict[str, str]:
@@ -49,6 +52,9 @@ class MemoryPlan:
             "headroom_gib": self.headroom_gib, "prefetch": self.prefetch,
             "available_gib": self.available_gib, "total_gib": self.total_gib,
             "placement": self.placement, "arguments": self.arguments(),
+            "compressed_physical_gib": self.compressed_physical_gib,
+            "compressed_logical_gib": self.compressed_logical_gib,
+            "swap_used_gib": self.swap_used_gib,
             "warnings": list(self.warnings), "scope": "startup_plan_not_effective_residency",
         }
 
@@ -72,6 +78,16 @@ def plan_memory(
     ceilings = [int(x) - headroom_gib for x in (total_gib, available_gib) if x is not None]
     ceiling = min(ceilings) if ceilings else None
     warnings = ["Backend budget is not a hard cap on unified memory; keep other heavy runtimes unloaded."]
+    def gib(value):
+        return value.value / GIB if value.value is not None else None
+
+    compressed_physical = gib(snapshot.compressed_physical_bytes)
+    compressed_logical = gib(snapshot.compressed_logical_bytes)
+    swap = gib(snapshot.swap_used_bytes)
+    if compressed_physical is not None and compressed_physical > 0:
+        warnings.append(f"Compressor occupies {compressed_physical:.1f} GiB of physical RAM; compression savings are already reflected in availability.")
+    if swap is not None and swap > 0:
+        warnings.append(f"Current swap occupancy: {swap:.1f} GiB. This is not a swap rate; monitor pressure and consider low-memory streaming if swapping increases.")
     if budget_gib is None:
         if ceiling is None:
             raise ValueError("Memory observation unavailable; specify an explicit budget.")
@@ -80,7 +96,9 @@ def plan_memory(
             raise ValueError(
                 f"Insufficient memory for automatic startup: {observed}; "
                 f"{headroom_gib} GiB headroom + 4 GiB minimum backend budget requires at least "
-                f"{headroom_gib + 4} GiB. Unload other models or close memory-heavy apps, then retry."
+                f"{headroom_gib + 4} GiB. "
+                + (f"Compressor occupies {compressed_physical:.1f} GiB; " if compressed_physical is not None else "")
+                + "Unload other models or close memory-heavy apps, then retry."
             )
         budget_gib = min(22, ceiling)
     if not 4 <= budget_gib <= 256:
@@ -94,4 +112,5 @@ def plan_memory(
     if available_gib is None:
         warnings.append("Available memory is unobserved.")
     return MemoryPlan(profile, budget_gib, prefetch if prefetch is not None else profile != "low-memory",
-                      headroom_gib, available_gib, total_gib, tuple(warnings))
+                      headroom_gib, available_gib, total_gib, tuple(warnings),
+                      compressed_physical, compressed_logical, swap)

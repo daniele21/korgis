@@ -63,3 +63,18 @@ def test_per_job_tiling():
 def test_automatic_low_memory_error_is_actionable():
     with pytest.raises(ValueError, match=r"6\.0 GiB available.*requires at least 8 GiB"):
         plan_memory(snapshot(32, 6))
+
+
+def test_compression_is_observed_but_not_double_counted():
+    from dataclasses import replace
+
+    snap = replace(snapshot(32, 18),
+                   compressed_physical_bytes=ResourceValue(3 * GIB, ResourceValueSource.MEASURED, "bytes"),
+                   compressed_logical_bytes=ResourceValue(8 * GIB, ResourceValueSource.MEASURED, "bytes"),
+                   swap_used_bytes=ResourceValue(GIB, ResourceValueSource.ESTIMATED, "bytes"))
+    plan = plan_memory(snap)
+    assert plan.budget_gib == 14
+    assert plan.public()["compressed_physical_gib"] == 3
+    assert plan.public()["compressed_logical_gib"] == 8
+    assert any("Compressor occupies" in w for w in plan.warnings)
+    assert any("swap occupancy" in w for w in plan.warnings)

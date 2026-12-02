@@ -105,8 +105,12 @@ async function refresh(){
     set('memory',available==null?'—':(available/2**30).toFixed(1)+' GiB');set('total-memory',total==null?'':'/ '+(total/2**30).toFixed(0)+' GiB');
     $('memory-meter').hidden=available==null||!total;if(available!=null&&total)$('memory-meter').value=Math.min(1,available/total);
     set('memory-source',available==null?'Unavailable':'Host available-memory estimate · system-wide, not job-attributed'+(available<8*2**30?' · below the default 8 GiB startup minimum':'') );
+    const physical=s.compressed_physical_bytes?.value,logical=s.compressed_logical_bytes?.value,swap=s.swap_used_bytes?.value;
+    const format=v=>typeof v==='number'?(v/2**30).toFixed(2)+' GiB':'Unavailable';
+    set('compressed-physical',format(physical));set('compressed-logical',format(logical));set('swap-used',format(swap));
+    set('compressed-savings',format(typeof physical==='number'&&typeof logical==='number'?Math.max(0,logical-physical):null));
     set('thermal',s.thermal_pressure?.value??'Unavailable');
-  }catch{set('memory-source','System observation unavailable');}
+  }catch{set('memory-source','System observation unavailable');for(const id of ['memory','compressed-physical','compressed-logical','compressed-savings','swap-used','thermal'])set(id,'Unavailable');$('memory-meter').hidden=true;set('total-memory','');}
   finally{state.polling=false;}
   if($('logs-dialog').open)refreshLogs();
 }
