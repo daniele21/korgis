@@ -9,7 +9,7 @@ async function mockApi(page){
     let data;
     if(p.endsWith('/runtime/start')){
       const payload=route.request().postDataJSON();calls.push(payload);
-      runtime={...runtime,owned:true,status:'listening',startup_plan:{profile:payload.profile,backend_budget_gib:payload.force_low_memory?4:22,force_low_memory:!!payload.force_low_memory,prefetch:payload.prefetch,placement:{diffusion:'auto',te:'auto',vae:'auto'}}};data=runtime;
+      runtime={...runtime,owned:true,status:'listening',startup_plan:{profile:payload.profile,backend_budget_gib:payload.force_low_memory?(payload.budget_gib??8):22,force_low_memory:!!payload.force_low_memory,prefetch:payload.prefetch,placement:{diffusion:'auto',te:'auto',vae:'auto'}}};data=runtime;
     }else if(p.endsWith('/runtime/stop')){runtime={...runtime,owned:false,status:'stopped',startup_plan:null};data=runtime;}
     else if(p.endsWith('/runtime'))data=runtime;
     else if(p.endsWith('/capabilities'))data={ready:runtime.owned,preview_modes:['none','proj']};
@@ -77,5 +77,17 @@ test('forced low-memory startup requires explicit confirmation',async({page})=>{
   page.once('dialog',d=>d.accept());
   await force.click();
   await expect(page.locator('#runtime-summary')).toContainText('Forced startup');
-  expect(calls.at(-1)).toMatchObject({profile:'low-memory',budget_gib:4,prefetch:false,force_low_memory:true});
+  expect(calls.at(-1)).toMatchObject({profile:'low-memory',budget_gib:null,prefetch:false,force_low_memory:true});
+});
+
+
+test('forced startup honors an explicit workspace budget',async({page})=>{
+  const calls=await mockApi(page);await page.goto('/');
+  await page.getByRole('button',{name:'Memory settings'}).click();
+  await page.getByLabel('Backend budget (GiB)').fill('12');
+  await page.getByRole('button',{name:'Done'}).click();
+  page.once('dialog',d=>d.accept());
+  await page.getByRole('button',{name:'Start anyway'}).click();
+  await expect(page.locator('#runtime-summary')).toContainText('12 GiB');
+  expect(calls.at(-1)).toMatchObject({budget_gib:12,force_low_memory:true});
 });

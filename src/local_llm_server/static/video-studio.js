@@ -205,7 +205,7 @@
         q('plan').addEventListener('click',memoryPlan);
         q('copy-plan').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(q('command').textContent);text('placement','Launch command copied. Stop the previous server before running.');}catch{ text('placement','Clipboard unavailable; select and copy the command above.');}});
         q('start-runtime').addEventListener('click',()=>runtimeAction('start'));
-        q('force-runtime').addEventListener('click',()=>{if(window.confirm('Start despite low memory? Uses disk streaming, a 4 GiB backend budget and no prefetch. macOS may swap heavily, freeze or fail the generation. Save other work first.'))runtimeAction('start',true);});
+        q('force-runtime').addEventListener('click',()=>{if(window.confirm('Start despite low memory? Uses disk streaming, '+(q('budget').value||'up to 8')+' GiB backend budget and no prefetch. macOS may swap heavily, freeze or fail the generation. Save other work first.'))runtimeAction('start',true);});
         q('stop-runtime').addEventListener('click',()=>runtimeAction('stop'));
         q('recover-runtime').addEventListener('click',()=>{if(window.confirm('Mark unfinished jobs as lost? Completed saved videos are not affected.'))runtimeAction('recover');});
         q('refresh-logs').addEventListener('click',refreshLogs);

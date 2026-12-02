@@ -70,7 +70,7 @@ def test_forced_start_bypasses_only_available_memory_gate(monkeypatch, tmp_path)
     result = control.start("automatic", None, True, force_low_memory=True)
     assert result["owned"]
     assert result["startup_plan"]["force_low_memory"]
-    assert result["startup_plan"]["backend_budget_gib"] == 4
+    assert result["startup_plan"]["backend_budget_gib"] == 8
     assert result["startup_plan"]["prefetch"] is False
     spawn.assert_called_once()
     control.close()

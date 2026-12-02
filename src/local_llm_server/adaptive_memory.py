@@ -96,8 +96,13 @@ def plan_memory(
         if total_gib is None or total_gib < 8:
             raise ValueError("Forced low-memory startup requires at least 8 GiB of observed physical RAM.")
         # Explicit override of the availability gate, not extra physical memory.
-        # Fixed conservative settings prevent a forced launch of a resident model.
-        profile, budget_gib, prefetch = "low-memory", 4, False
+        # Keep streaming placement fixed, but allow a larger graph workspace.
+        # The physical-memory ceiling remains enforced below.
+        profile, prefetch = "low-memory", False
+        if budget_gib is None:
+            budget_gib = min(8, int(total_gib) - headroom_gib)
+        if budget_gib > 22:
+            raise ValueError("Forced streaming budget must not exceed 22 GiB.")
         warnings.append("Forced startup: the normal available-memory admission check is bypassed. Native allocations can still fail, and macOS may swap heavily or become unresponsive.")
     if budget_gib is None:
         if ceiling is None:
