@@ -22,13 +22,13 @@
     '<label>Prompt<textarea id="vs-prompt" required maxlength="4000" placeholder="Describe the scene, camera motion and sound…"></textarea></label>'+
     '<div class="vs-grid"><label>Quality<select id="vs-quality"><option value="draft">Draft</option><option value="standard">Standard</option></select></label><label>Aspect ratio<select id="vs-ratio"><option>16:9</option><option>9:16</option><option>1:1</option></select></label></div>'+
     '<div class="vs-grid"><label>Duration<select id="vs-duration"><option value="1.4">~1.4 s</option><option value="2">~2 s</option><option value="3">~3 s</option><option value="5">~5 s</option></select></label><label>FPS<select id="vs-fps"><option>24</option><option>30</option></select></label></div>'+
-    '<div class="vs-help" id="vs-effective" aria-live="polite"></div><details><summary>Advanced settings</summary><div class="vs-grid"><label>Seed<input id="vs-seed" type="number" min="-1" max="2147483647" value="42" required></label><button class="vs-btn" type="button" id="vs-random">Random seed</button></div><p class="vs-help">Distilled schedule · 8 steps · CFG 1 · synchronized audio when native build supports it.</p><label class="vs-check"><input id="vs-preview" type="checkbox" disabled>Native step previews (extra compute)</label></details>'+
+    '<div class="vs-help" id="vs-effective" aria-live="polite"></div><details><summary>Advanced settings</summary><div class="vs-grid"><label>Seed<input id="vs-seed" type="number" min="-1" max="2147483647" value="42" required></label><button class="vs-btn" type="button" id="vs-random">Random seed</button></div><p class="vs-help">Distilled schedule · 8 steps · CFG 1 · synchronized audio when native build supports it.</p><label class="vs-check"><input id="vs-preview" type="checkbox" disabled>Native step previews (extra compute)</label><hr class="vs-divider"><strong>Video decoder</strong><label>Decode profile<select id="vs-decode"><option value="temporal">Temporal only — recommended trial</option><option value="safe" selected>Spatial + temporal — baseline</option><option value="full">Full decode — experimental</option><option value="custom">Custom</option></select></label><div id="vs-custom-tiling" hidden><label class="vs-check"><input id="vs-spatial" type="checkbox" checked>Spatial tiling</label><label class="vs-check"><input id="vs-temporal" type="checkbox" checked>Temporal tiling</label><div class="vs-grid"><label>Tile size<select id="vs-tile"><option>128</option><option selected>256</option><option>384</option><option>512</option><option>768</option></select></label><label>Overlap<select id="vs-overlap"><option value="0">0%</option><option value="0.25">25%</option><option value="0.5" selected>50%</option></select></label></div></div><p class="vs-help" id="vs-decode-note"></p></details>'+
     '<button class="vs-btn primary" type="submit" id="vs-generate" disabled>Generate video</button><div id="vs-form-error" class="vs-error" role="alert"></div><p class="vs-warning" id="vs-notice"></p></form>'+
     '<section class="vs-panel"><div class="vs-row"><h3>Preview</h3><span class="vs-status" id="vs-job-status">No selection</span></div><div class="vs-stage" id="vs-stage"><div class="vs-empty"><strong>Your video appears here</strong><span>Start a generation to see the result.</span></div></div>'+
     '<div class="vs-grid"><div class="vs-stat"><span class="vs-muted">Elapsed</span><strong id="vs-elapsed">—</strong></div><div class="vs-stat"><span class="vs-muted">Sampling</span><strong id="vs-step">—</strong></div></div><progress class="vs-progress" id="vs-progress" max="100" hidden aria-label="Sampling pass progress"></progress>'+
     '<div class="vs-muted" id="vs-phase" aria-live="polite"></div><div class="vs-error" id="vs-job-error" role="alert"></div><div class="vs-row"><button type="button" class="vs-btn" id="vs-cancel" disabled>Cancel job</button><button type="button" class="vs-btn" id="vs-reuse" disabled>Reuse settings</button><a class="vs-btn" id="vs-download" hidden download="generation.webm">Download</a></div>'+
     '<hr class="vs-divider"><div class="vs-row"><h3>Queue &amp; gallery</h3><span class="vs-muted" id="vs-count">0 jobs</span></div><div class="vs-job-list" id="vs-jobs"></div></section>'+
-    '<aside class="vs-panel vs-monitor"><h3>Runtime monitor</h3><div class="vs-stat"><span class="vs-muted">System available memory</span><strong id="vs-memory">—</strong></div><div class="vs-stat"><span class="vs-muted">Thermal pressure</span><strong id="vs-thermal">—</strong></div><div class="vs-help" id="vs-resource-note">System metrics, not job-attributed.</div><hr class="vs-divider"><strong>Memory strategy</strong><p class="vs-help">Externally configured at sd-server startup. Korgis does not own this runtime or verify its residency settings. Close other heavy runtimes before generating.</p><hr class="vs-divider"><strong>Diagnostics</strong><p class="vs-help">Native queue and job status are live. Fine-grained phase timing, SSD I/O and GPU usage are not instrumented yet. Inspect the sd-server terminal for detailed logs.</p></aside></div>';
+    '<aside class="vs-panel vs-monitor"><h3>Runtime monitor</h3><div class="vs-stat"><span class="vs-muted">System available memory</span><strong id="vs-memory">—</strong></div><div class="vs-stat"><span class="vs-muted">Thermal pressure</span><strong id="vs-thermal">—</strong></div><div class="vs-help" id="vs-resource-note">System metrics, not job-attributed.</div><hr class="vs-divider"><strong>Adaptive memory plan</strong><label>Next startup profile<select id="vs-profile"><option value="automatic">Automatic (native auto-fit)</option><option value="performance">Performance (Metal + SSD)</option><option value="low-memory">Low memory (SSD)</option></select></label><label>Backend budget (GiB)<input id="vs-budget" type="number" min="4" max="256" placeholder="Auto, up to 22"></label><label class="vs-check"><input id="vs-prefetch" type="checkbox" checked>Prefetch</label><button class="vs-btn" id="vs-plan" type="button">Calculate startup plan</button><div id="vs-placement" class="vs-help" aria-live="polite"></div><pre id="vs-command" class="vs-command" hidden></pre><button class="vs-btn" id="vs-copy-plan" type="button" disabled>Copy launch command</button><p class="vs-help">Plan only — applies on the next launch, not to the connected runtime. Stop the old runtime first, then run the command in the Korgis checkout. No GPU/RAM double counting.</p><hr class="vs-divider"><strong>Diagnostics</strong><p class="vs-help">Native queue and job status are live. Fine-grained phase timing, SSD I/O and GPU usage are not instrumented yet. Inspect the sd-server terminal for detailed logs.</p></aside></div>';
     function settings() {
         const quality = q('quality').value, ratio = q('ratio').value;
         const sizes = quality === 'draft' ? {'16:9':[512,288],'9:16':[288,512],'1:1':[384,384]} : {'16:9':[768,448],'9:16':[448,768],'1:1':[576,576]};
@@ -36,6 +36,28 @@
         const fps = Number(q('fps').value);
         const video_frames = Math.min(121, Math.floor((Number(q('duration').value)*fps-1)/8)*8+1);
         return {width,height,fps,video_frames};
+    }
+    function decoder() {
+        const mode=q('decode').value;
+        return {spatial_tiling:mode==='safe'||(mode==='custom'&&q('spatial').checked),
+            temporal_tiling:mode!=='full'&&(mode!=='custom'||q('temporal').checked),
+            tile_size:Number(q('tile').value),tile_overlap:Number(q('overlap').value)};
+    }
+    function syncDecoder() {
+        q('custom-tiling').hidden=q('decode').value!=='custom';
+        const d=decoder();
+        text('decode-note',d.spatial_tiling?'Spatial tiles reduce peak memory but may repeat work.':'No spatial tiling requested; allocation fallback may still tile. Monitor memory.');
+    }
+    async function memoryPlan() {
+        q('copy-plan').disabled=true;q('command').hidden=true;
+        const params=new URLSearchParams({profile:q('profile').value,prefetch:String(q('prefetch').checked)});
+        if(q('budget').value)params.set('budget_gib',q('budget').value);
+        try{
+            const plan=await api('/memory-plan?'+params);
+            text('placement',Object.entries(plan.placement).map(([k,v])=>k+': '+v).join(' · ')+' · '+plan.backend_budget_gib+' GiB. '+plan.warnings.join(' '));
+            const cmd='uv run python -m local_llm_server.video_runtime --profile '+plan.profile+(q('budget').value?' --budget-gib '+plan.backend_budget_gib:'')+(plan.prefetch?' --prefetch':' --no-prefetch');
+            text('command',cmd);q('command').hidden=false;q('copy-plan').disabled=false;
+        }catch(e){text('placement',e.message);}
     }
     function syncForm() {
         const s=settings(), fits=s.width*s.height*s.video_frames <= 512*320*121;
@@ -126,7 +148,7 @@
         });
         q('form').addEventListener('submit',async e=>{e.preventDefault();if(state.busy||!state.ready)return;
             state.busy=true;syncForm();text('form-error','');
-            try{const req={...settings(),prompt:q('prompt').value,seed:Number(q('seed').value),preview:q('preview').checked,init_image:q('mode').value==='image'?state.image:null};
+            try{const req={...settings(),...decoder(),prompt:q('prompt').value,seed:Number(q('seed').value),preview:q('preview').checked,init_image:q('mode').value==='image'?state.image:null};
                 const job=await api('/jobs',post(req));replaceJob(job);state.selected=job.id;render();}
             catch(error){text('form-error',error.message);}finally{state.busy=false;syncForm();}
         });
@@ -137,10 +159,19 @@
             q('ratio').value=j.request.width===j.request.height?'1:1':j.request.width>j.request.height?'16:9':'9:16';
             const duration=j.request.video_frames/j.request.fps;
             q('duration').value=[...q('duration').options].reduce((a,b)=>Math.abs(Number(a.value)-duration)<Math.abs(Number(b.value)-duration)?a:b).value;
+            q('decode').value='custom';
+            q('spatial').checked=j.request.spatial_tiling??true;q('temporal').checked=j.request.temporal_tiling??true;
+            q('tile').value=String(j.request.tile_size??256);q('overlap').value=String(j.request.tile_overlap??0.5);
+            syncDecoder();
             q('mode').value=j.has_starting_image?'image':'text';state.image=null;q('image').value='';text('image-label','');syncForm();
             text('form-error',j.has_starting_image?'Select the original starting image again.':'');q('prompt').focus();
         });
-        syncForm();refresh();setInterval(refresh,2000);
+        for(const id of ['decode','spatial','temporal','tile','overlap'])q(id).addEventListener('change',syncDecoder);
+        for(const id of ['profile','budget','prefetch'])q(id).addEventListener('change',()=>{q('copy-plan').disabled=true;q('command').hidden=true;text('placement','Recalculate plan after changes.');});
+        q('profile').addEventListener('change',()=>{q('prefetch').checked=q('profile').value!=='low-memory';});
+        q('plan').addEventListener('click',memoryPlan);
+        q('copy-plan').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(q('command').textContent);text('placement','Launch command copied. Stop the previous server before running.');}catch{ text('placement','Clipboard unavailable; select and copy the command above.');}});
+        syncDecoder();syncForm();refresh();setInterval(refresh,2000);
     }
     // Shell is loaded dynamically and may create the panel after this asset.
     const observer=new MutationObserver(()=>{boot();if(el)observer.disconnect();});

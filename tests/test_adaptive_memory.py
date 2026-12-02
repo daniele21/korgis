@@ -1,0 +1,60 @@
+import pytest
+
+from local_llm_server.adaptive_memory import GIB, plan_memory
+from local_llm_server.resources import ResourceValue, ResourceValueSource, SystemResourceSnapshot
+from local_llm_server.video_runtime import ARTIFACTS, launch_command
+from local_llm_server.video_studio_api import VideoRequest, native_payload
+
+
+def snapshot(total=32, available=26):
+    def value(x):
+        return ResourceValue(x * GIB, ResourceValueSource.MEASURED, "bytes")
+    return SystemResourceSnapshot(0, "darwin", value(total), value(available))
+
+
+def test_automatic_does_not_disable_native_autofit():
+    plan = plan_memory(snapshot())
+    assert plan.budget_gib == 22
+    assert "--auto-fit" in plan.arguments()
+    assert "--params-backend" not in plan.arguments()
+    assert "--offload-to-cpu" not in plan.arguments()
+    assert plan.public()["scope"] == "startup_plan_not_effective_residency"
+
+
+def test_budget_uses_shared_memory_and_headroom():
+    assert plan_memory(snapshot(32, 18)).budget_gib == 14
+    with pytest.raises(ValueError):
+        plan_memory(snapshot(), budget_gib=30)
+    assert plan_memory(snapshot(32, 10), budget_gib=22).warnings
+    with pytest.raises(ValueError):
+        plan_memory(snapshot(32, 5))
+
+
+def test_explicit_profiles_and_prefetch():
+    perf = plan_memory(snapshot(), "performance")
+    assert perf.placement == {"diffusion": "metal", "te": "disk", "vae": "metal"}
+    low = plan_memory(snapshot(), "low-memory")
+    assert "--disable-prefetch" in low.arguments()
+    assert "--auto-fit" not in low.arguments()
+    assert "--disable-prefetch" not in plan_memory(snapshot(), "low-memory", prefetch=True).arguments()
+
+
+def test_runtime_command_requires_artifacts(tmp_path):
+    plan = plan_memory(snapshot())
+    with pytest.raises(ValueError, match="artifact"):
+        launch_command(tmp_path / "sd-server", tmp_path, 8095, plan)
+    for relative in ARTIFACTS.values():
+        p = tmp_path / relative
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"x")
+    command = launch_command(tmp_path / "sd-server", tmp_path, 8095, plan)
+    assert "--audio-vae" in command
+    assert command[-4:] == ["--listen-ip", "127.0.0.1", "--listen-port", "8095"]
+
+
+def test_per_job_tiling():
+    temporal = native_payload(VideoRequest(prompt="cat", spatial_tiling=False))
+    assert temporal["vae_tiling_params"] == {"enabled": False, "temporal_tiling": True}
+    custom = native_payload(VideoRequest(prompt="cat", tile_size=512, tile_overlap=.25))
+    assert custom["vae_tiling_params"]["tile_size_w"] == 512
+    assert custom["vae_tiling_params"]["target_overlap"] == .25

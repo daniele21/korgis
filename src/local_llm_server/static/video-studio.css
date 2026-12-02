@@ -38,3 +38,6 @@
 .vs-panel [hidden] { display:none !important; }
 @media(max-width:1350px) { .vs-layout { grid-template-columns:minmax(220px,270px) minmax(0,1fr); } .vs-monitor { grid-column:1/-1; } }
 @media(max-width:850px) { .vs-layout { grid-template-columns:minmax(0,1fr); } .vs-monitor { grid-column:auto; } }
+
+.vs-command { white-space:pre-wrap; overflow-wrap:anywhere; background:var(--ds-bg); border:1px solid var(--ds-border); border-radius:8px; padding:10px; font-size:.75rem; user-select:text; }
+#vs-custom-tiling { display:grid; gap:10px; }

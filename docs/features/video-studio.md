@@ -32,3 +32,9 @@ must be validated on the actual native build.
 Next: managed runtime and shared admission, durable background reconciliation,
 job-scoped resource telemetry, model registry integration, A/B comparison and
 native hardware qualification.
+
+## Adaptive startup and VAE tuning
+
+Start the dedicated Apple Silicon runtime with `uv run python -m local_llm_server.video_runtime --profile automatic --sd-server-bin "$SD_BIN"`. Set LOCAL_LLM_SD_SERVER_BIN if the binary is not on PATH. The launcher checks all four local artifacts, reads host memory, chooses up to 22 GiB minus observed headroom, and delegates automatic placement to native auto-fit without explicit params or CPU-offload flags. Explicit profiles are performance (Metal diffusion/VAE, disk TE) and low-memory (disk diffusion/TE, CPU VAE weights). Use --print-command for inspection. Stop the existing sd-server before launch; the launcher refuses an explicit budget exceeding observed available memory minus headroom. It does not silently restart jobs or claim to own external processes.
+
+Video Studio exposes the next-startup plan and a copyable launch command. Per-job decoder controls are applied to native JSON immediately: baseline spatial+temporal, temporal-only, full decode, or custom size/overlap. Native OOM fallback can override requested tiling. The actual effective placement and peak memory must be checked in native logs. No history-based optimization or dynamic between-phase eviction policy is implemented by Korgis itself yet.

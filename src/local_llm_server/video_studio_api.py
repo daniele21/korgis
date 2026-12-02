@@ -23,6 +23,9 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
+from .adaptive_memory import MemoryProfile, plan_memory
+from .resource_observation import _observer_for_platform
+
 MODEL = "ltx-2.5-distilled-gguf-q4"
 SIGMAS = [1, .99375, .9875, .98125, .975, .909375, .725, .421875, 0]
 TERMINAL = {"completed", "failed", "cancelled", "lost"}
@@ -40,6 +43,10 @@ class VideoRequest(BaseModel):
     seed: int = Field(default=42, ge=-1, le=2147483647)
     init_image: str | None = Field(default=None, max_length=12_000_000)
     preview: bool = False
+    spatial_tiling: bool = True
+    temporal_tiling: bool = True
+    tile_size: Literal[128, 256, 384, 512, 768] = 256
+    tile_overlap: float = Field(default=0.5, ge=0, le=0.5)
 
 
 def native_payload(req: VideoRequest) -> dict:
@@ -65,7 +72,11 @@ def native_payload(req: VideoRequest) -> dict:
             "sample_method": "euler", "sample_steps": 8, "custom_sigmas": SIGMAS,
             "guidance": {"txt_cfg": 1.0, "img_cfg": 1.0},
         },
-        "vae_tiling_params": {"enabled": True, "temporal_tiling": True},
+        "vae_tiling_params": {
+            "enabled": req.spatial_tiling, "temporal_tiling": req.temporal_tiling,
+            **({"tile_size_w": req.tile_size, "tile_size_h": req.tile_size,
+                "target_overlap": req.tile_overlap} if req.spatial_tiling else {}),
+        },
         "preview": "proj" if req.preview else "none", "preview_interval": 2,
         "output_format": "webm",
     }
@@ -214,6 +225,15 @@ def install_video_studio_api(application: FastAPI) -> FastAPI:
         ready = "vid_gen" in caps.get("supported_modes", []) and "webm" in caps.get("output_formats_by_mode", {}).get("vid_gen", [])
         return {"ready": ready, "model": MODEL, "mode": "external", "preview_modes": caps.get("preview_modes", []),
                 "reason": None if ready else "Native runtime does not advertise video/WebM. Load LTX-2.5."}
+
+    @application.get("/api/v1/video-studio/memory-plan", tags=["Video Studio"])
+    def memory_plan(profile: MemoryProfile = "automatic", budget_gib: int | None = None,
+                    prefetch: bool | None = None):
+        try:
+            plan = plan_memory(_observer_for_platform().snapshot(), profile, budget_gib, prefetch)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return plan.public()
 
     @application.get("/api/v1/video-studio/jobs", tags=["Video Studio"])
     def jobs():
