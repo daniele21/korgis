@@ -126,11 +126,17 @@ def _read_swap_usage(run_command: CommandRunner) -> ResourceValue:
         raw = run_command(("sysctl", "-n", "vm.swapusage"))
     except (OSError, subprocess.SubprocessError):
         return unknown
-    match = re.search(r"\bused\s*=\s*(\d+(?:\.\d+)?)\s*([KMGT]?)B?\b", raw, re.IGNORECASE)
+    # Require a complete unit token; a decimal or unsupported suffix must
+    # never backtrack to a bare integer interpreted as bytes.
+    match = re.search(
+        r"\bused\s*=\s*(\d+(?:\.\d+)?)\s*([KMGT](?:i?B)?|B)(?=\s|$|\))",
+        raw,
+        re.IGNORECASE,
+    )
     if not match:
         return unknown
     scale = {"": 1, "K": 1024, "M": 1024**2, "G": 1024**3, "T": 1024**4}
-    value = int(float(match.group(1)) * scale[match.group(2).upper()])
+    value = int(float(match.group(1)) * scale[match.group(2)[0].upper() if match.group(2).upper() != "B" else ""])
     # sysctl prints rounded human-readable values.
     return ResourceValue(value, ResourceValueSource.ESTIMATED, "bytes")
 

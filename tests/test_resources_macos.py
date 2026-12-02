@@ -108,3 +108,18 @@ Pages used by VM compressor: 100.
     assert snapshot.compressed_logical_bytes.value == 400 * 16384
     assert snapshot.compressed_physical_bytes.value == 100 * 16384
     assert snapshot.swap_used_bytes.value is None
+
+
+def test_swap_usage_requires_complete_unit_and_accepts_modern_macos_labels():
+    from local_llm_server.resources_macos import _read_swap_usage
+
+    for raw, expected in (
+        ("total = 20480.00 MiB used = 10647.50 MiB free = 9832.50 MiB", int(10647.5 * 1024**2)),
+        ("used = 22.8 GiB", int(22.8 * 1024**3)),
+        ("used = 512.00M", 512 * 1024**2),
+        ("used = 0B", 0),
+        ("used = 10647.50 unknown", None),
+        ("used = 10647.50MiBX", None),
+        ("used = 10647.50", None),
+    ):
+        assert _read_swap_usage(lambda _: raw).value == expected
