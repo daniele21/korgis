@@ -3,7 +3,7 @@
 Status: active procedure
 Owner: local-llm-server
 Read when: executing TH-E1, EV-3, HE-2, RES-2 or RRG-5 on the representative Mac
-Last reviewed: 2026-08-30
+Last reviewed: 2026-12-03
 
 This runbook turns hardware-dependent evidence into repeatable commands. Private model paths stay local. Validators emit bounded public-safe summaries and never promote repository maturity or automatic-eviction policy automatically.
 
@@ -54,12 +54,30 @@ that the selected GGUF is a supported MoE architecture or that a cache budget
 is safe. No binary is downloaded or installed automatically. On macOS, do not
 assume Linux `O_DIRECT` flags are usable; pilot streaming without direct I/O.
 
-Self-hosted runner notes: `source-owned-mac-pilot.yml` currently requires
-Korgis `main` ancestry and a source manifest; the preview is in `dev`.
-`central-ci.yml` instead requires a trusted pinned SHA and
-`.github/ci/local-test.sh`, currently absent. Do not bypass these security
-requirements simply to collect evidence. See issue #255 for the bounded
-evidence campaign and the required integration path.
+For a pinned single-runtime diagnostic include both expected SHA-256 values
+and all four positive pilot budget components described in the configuration
+reference. It calls the canonical ResourceManager preview; it is not permission
+to load. The pinned experimental fork has its own explicit CLI compatibility
+profile, allowing the same source binary to run the mmap baseline and
+expert-streaming comparison without direct I/O.
+
+For the first device campaign use the same verified single-file OLMoE GGUF,
+one context/parallel slot, fixed context/ubatch/thread/GPU settings, prompt
+cache disabled, fit adjustments disabled, fixed seed and prompt workload.
+Start with standard mmap, then expert cache 1 GiB and 2 GiB (configured test
+points, not guaranteed workable capacities); repeat matched cold and warm
+conditions without OS-wide cache purges. Stop on refusal, elevated pressure,
+unexpected process exit or failed cleanup. Use managed lifecycle and retain
+only bounded evidence; record cache hit rate and I/O as unavailable if no
+native measurement exists.
+
+Self-hosted runner notes: `source-owned-mac-pilot.yml` requires Korgis
+`main` ancestry and a source manifest; this experimental preview is in
+`dev`. The current `.github/ci/local-test.sh` exists but performs
+deterministic structural checks, not a qualified MoE native task. Hosted
+macOS compilation/CLI proof does not authorize execution on the shared Mac.
+Do not bypass these security requirements simply to collect evidence.
+See issue #255 for the bounded campaign and required integration path.
 
 ## llama.cpp v1.0.0 — release-only representative Mac evidence
 

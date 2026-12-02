@@ -1,7 +1,7 @@
 # MoE out-of-core pilot
 
 Status: active
-Last reviewed: 2026-12-02
+Last reviewed: 2026-12-03
 Owner: Korgis runtime admission and llama-server adapter
 Read when: preparing experimental MoE SSD streaming or a calibrated memory envelope
 
@@ -24,22 +24,28 @@ Upstream Metal evidence is for a fitting OLMoE; >RAM evidence is CUDA, not Mac.
 
 | ID | Outcome | Owns/writes | Depends on | Parallel | State |
 | --- | --- | --- | --- | --- | --- |
-| MOE-1 | Exact-identity, conservative budgeted preflight | moe_stream_preflight, tests, configuration reference | #254/#256 | yes | ACTIVE |
-| MOE-2 | Reviewed experimental binary and fitting MoE artifact | pilot inputs and runner evidence | explicit provenance | yes | READY |
+| MOE-1 | Exact-identity, conservative budgeted preflight | moe_stream_preflight, tests, configuration reference | #254/#256 | yes | DONE |
+| MOE-2 | Reviewed experimental binary and fitting MoE artifact | compatibility, hosted CLI build, pilot inputs and runner evidence | explicit provenance | yes | ACTIVE |
 | MOE-3 | Bounded real Mac mmap vs streaming A/B and lifecycle | device evidence / runner | MOE-1, MOE-2 | no | BLOCKED |
 | MOE-4 | Evidence-bound resident component budget and admission | memory_envelope, runtime/resource tests and identity | MOE-3 | no | BLOCKED |
 | MOE-5 | Larger model and multi-runtime validation | real device evidence / release | MOE-4 | no | BLOCKED |
 
 ## Current executable slice
 
-MOE-1: use the existing ResourceManager preview on a standalone frozen host
+MOE-1 integrated in [PR #294](https://github.com/daniele21/korgis/pull/294),
+validated at `2a1e7f1` with STRONG CI, merged as `15e3cce` on dev.
+It uses the existing ResourceManager preview on a standalone frozen host
 snapshot; separate disk size and configured cache/overheads in the report.
 No disk discount, model loading, downloads or native memory safety claim.
 Test binary/model mismatch, partial budget, canonical headroom and configured
 limit refusal, privacy and non-authorization. Existing ordinary admission
 and default mode remain unchanged.
 
-MOE-2: identify a reviewed source build supporting the exact streaming flags;
+MOE-2: source inspection found that the pinned fork exposes --mmap/--no-mmap
+and --no-direct-io but not --load-mode. The explicit experimental compatibility
+profile maps those exact native flags and checks the actual CLI. A hosted
+macOS build/CLI smoke will verify both commands without loading a model or
+running fork code on the shared personal Mac. Then
 select the initial fitting-model candidate below; verify local artifact and
 binary digests before running. Neither artifact has been acquired on the Mac. No upstream checkout/build
 or unreviewed code execution on the shared Mac through the main-only route.
@@ -70,7 +76,7 @@ evidence consider calibrated reduced resident accounting. No release without
 FULL and applicable representative evidence. Preserve current main/dev
 divergence; do not promote merely to run a pilot.
 
-Resume: base dev 61f3a15; issue #255 is the device acceptance tracker.
+Resume: base dev 15e3cce; issue #255 is the device acceptance tracker.
 Existing central CI has a deterministic local-test entrypoint but no
 qualified MoE task; source-owned runner requires reviewed main ancestry.
 No model or compatible experimental binary has been verified on the Mac.

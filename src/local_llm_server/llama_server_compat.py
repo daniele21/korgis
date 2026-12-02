@@ -27,6 +27,7 @@ LLAMA_CPP_VALIDATED_RELEASE = "v0.3.0"
 LLAMA_CPP_VALIDATED_MIN_BUILD = 10621
 LLAMA_CPP_VALIDATED_RELEASE_COMMIT = "c1d0e7a004015f23bc0233470b747b596f29b264"
 LLAMA_CPP_V1_RELEASE_COMMIT = "2d8a32502909ca065c41c4cf5f2fb1c427c047fc"
+LLAMA_CPP_MOE_STREAM_PILOT_COMMIT = "1248fd8fa8cfebaece5ea992e4d951c1e18bb9d5"
 
 _VERSION_PATTERNS = (
     re.compile(
@@ -78,6 +79,11 @@ class LlamaServerBuildIdentity:
         """Identify exact upstream source even in shallow-history builds."""
         return LLAMA_CPP_V1_RELEASE_COMMIT.startswith(self.commit)
 
+    @property
+    def matches_moe_stream_pilot(self) -> bool:
+        """Identify the pinned experimental source, not a stable release."""
+        return len(self.commit) >= 7 and LLAMA_CPP_MOE_STREAM_PILOT_COMMIT.startswith(self.commit)
+
 
 @dataclass(frozen=True, slots=True)
 class LlamaServerCompatibility:
@@ -101,6 +107,7 @@ class LlamaServerCompatibility:
                 self.identity.build >= LLAMA_CPP_VALIDATED_MIN_BUILD
                 or self.identity.matches_validated_release
                 or self.identity.matches_v1_release
+                or self.identity.matches_moe_stream_pilot
             )
         )
 
@@ -113,7 +120,13 @@ class LlamaServerCompatibility:
         return bool(self.supported and self.identity and self.identity.matches_v1_release)
 
     @property
+    def exact_moe_stream_pilot(self) -> bool:
+        return bool(self.supported and self.identity and self.identity.matches_moe_stream_pilot)
+
+    @property
     def profile(self) -> str:
+        if self.exact_moe_stream_pilot:
+            return "experimental-moe-stream-pilot"
         if self.exact_v1_release:
             return "attributed-v1.0.0"
         if self.exact_validated_release:
@@ -171,6 +184,7 @@ def validate_llama_server_binary(
     binary: Path | str,
     *,
     allow_unvalidated: bool = False,
+    allow_experimental_moe: bool = False,
     minimum_build: int = LLAMA_CPP_VALIDATED_MIN_BUILD,
     run_command: CommandRunner | None = None,
 ) -> LlamaServerCompatibility:
@@ -199,9 +213,15 @@ def validate_llama_server_binary(
             "that binary, or explicitly allow an unvalidated legacy runtime."
         )
 
+    if identity.matches_moe_stream_pilot and not allow_experimental_moe:
+        if allow_unvalidated:
+            return LlamaServerCompatibility(identity=identity, supported=False, minimum_build=minimum_build)
+        raise RuntimeError("Pinned experimental MoE binary requires explicit selection")
+
     if (identity.build < minimum_build and not (
         minimum_build == LLAMA_CPP_VALIDATED_MIN_BUILD
-        and (identity.matches_validated_release or identity.matches_v1_release)
+        and (identity.matches_validated_release or identity.matches_v1_release
+             or (allow_experimental_moe and identity.matches_moe_stream_pilot))
     )):
         if allow_unvalidated:
             return LlamaServerCompatibility(
@@ -256,6 +276,7 @@ def resolve_llama_server_binary(
         compatibility = validate_llama_server_binary(
             path,
             allow_unvalidated=allow_unvalidated,
+            allow_experimental_moe=True,
             minimum_build=minimum_build,
             run_command=run_command,
         )
@@ -301,6 +322,10 @@ def resolve_llama_server_binary(
             minimum_build=minimum_build,
             run_command=run_command,
         )
+        # Never select the known experimental fork through PATH/discovery,
+        # including the legacy escape hatch. It requires an explicit path.
+        if compatibility.identity and compatibility.identity.matches_moe_stream_pilot:
+            continue
         if compatibility.modern_runtime_options:
             return candidate, compatibility
         if first_legacy is None:
@@ -399,28 +424,51 @@ def build_llama_server_command(
             "llama_server_load_mode must be one of: "
             + ", ".join(sorted(_ALLOWED_LOAD_MODES))
         )
-    cmd.extend(["--load-mode", load_mode])
-
     stream_cache = cfg.get("llama_server_moe_stream_cache_gib")
     stream_threads = cfg.get("llama_server_moe_stream_io_threads")
     if stream_cache is None and stream_threads is not None:
         raise ValueError("MoE streaming I/O threads require a cache budget")
     if stream_cache is not None and cfg.get("llama_server_moe_cache_mib") is not None:
         raise ValueError("v1 MoE host cache cannot be combined with experimental SSD streaming")
+    if stream_cache is not None and load_mode not in {"auto", "none"}:
+        raise ValueError("MoE expert streaming cannot be combined with mmap/mlock/direct load mode")
+
+    if compatibility.exact_moe_stream_pilot:
+        # The pinned fork predates --load-mode. The baseline uses explicit
+        # mmap; streaming must disable it. Other modes are not qualified.
+        if load_mode not in {"auto", "none", "mmap"}:
+            raise ValueError("Experimental MoE pilot supports auto, none or mmap load modes only")
+        native_overrides = (
+            "LLAMA_ARG_MOE_STREAM", "LLAMA_ARG_MOE_STREAM_CACHE",
+            "LLAMA_ARG_MOE_STREAM_IO_THREADS", "LLAMA_ARG_MOE_STREAM_DIRECT",
+            "LLAMA_ARG_MLOCK",
+        )
+        if any(name in os.environ for name in native_overrides):
+            raise ValueError("Unset native MoE/mlock environment overrides for the experimental pilot")
+        mmap_flag = "--no-mmap" if stream_cache is not None or load_mode == "none" else "--mmap"
+        cmd.extend([mmap_flag, "--no-direct-io"])
+    else:
+        cmd.extend(["--load-mode", load_mode])
+
     if stream_cache is not None:
-        if load_mode not in {"auto", "none"}:
-            raise ValueError("MoE expert streaming cannot be combined with mmap/mlock/direct load mode")
         cache_gib = _strict_positive_int(stream_cache, "llama_server_moe_stream_cache_gib")
         required = ["--moe-stream-cache"]
         if stream_threads is not None:
             threads = _strict_positive_int(stream_threads, "llama_server_moe_stream_io_threads")
             required.append("--moe-stream-io-threads")
+        if compatibility.exact_moe_stream_pilot:
+            required.extend([mmap_flag, "--no-direct-io"])
         _verify_moe_stream_options(binary, required, help_runner=moe_stream_help_runner)
         # Experimental llama.cpp CLI: --moe-stream-cache implies --moe-stream.
         # The engine disables mmap; Korgis deliberately retains conservative accounting.
         cmd.extend(["--moe-stream-cache", f"{cache_gib}G"])
         if stream_threads is not None:
             cmd.extend(["--moe-stream-io-threads", str(threads)])
+    elif compatibility.exact_moe_stream_pilot:
+        _verify_moe_stream_options(
+            binary, [mmap_flag, "--no-direct-io", "--moe-stream-cache"],
+            help_runner=moe_stream_help_runner,
+        )
     cmd.extend(
         [
             "--fit",
@@ -495,6 +543,11 @@ def _strict_positive_int(value: Any, name: str) -> int:
     return parsed
 
 
+def advertises_cli_option(help_text: str, option: str) -> bool:
+    """Match complete option names, not prefixes or the opposite flag."""
+    return re.search(r"(?<![\w-])" + re.escape(option) + r"(?![\w-])", help_text) is not None
+
+
 def _verify_moe_stream_options(
     binary: Path | str,
     required: list[str],
@@ -512,8 +565,10 @@ def _verify_moe_stream_options(
             )
         except (OSError, subprocess.SubprocessError) as exc:
             raise RuntimeError("Cannot verify MoE streaming options on selected llama-server") from exc
+        if result.returncode != 0:
+            raise RuntimeError("Cannot verify MoE streaming options on selected llama-server")
         help_text = result.stdout + "\n" + result.stderr
-    if not all(option in help_text for option in required):
+    if not all(advertises_cli_option(help_text, option) for option in required):
         raise RuntimeError(
             "Selected llama-server does not advertise required experimental MoE streaming options"
         )

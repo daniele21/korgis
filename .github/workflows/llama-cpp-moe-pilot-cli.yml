@@ -1,0 +1,100 @@
+name: Experimental MoE CLI compatibility
+
+on:
+  pull_request:
+    paths:
+      - "src/local_llm_server/llama_server_compat.py"
+      - "src/local_llm_server/moe_stream_preflight.py"
+      - "tests/test_moe_ssd_streaming.py"
+      - ".github/workflows/llama-cpp-moe-pilot-cli.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: korgis-moe-cli-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  hosted-metal-cli:
+    name: Pinned experimental Metal build and CLI smoke
+    runs-on: macos-15
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Checkout pinned experimental source (hosted runner only)
+        uses: actions/checkout@v4
+        with:
+          repository: freedomljc/llama.cpp
+          ref: 1248fd8fa8cfebaece5ea992e4d951c1e18bb9d5
+          path: upstream
+          persist-credentials: false
+          submodules: recursive
+      - name: Compile isolated Metal binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$(git -C upstream rev-parse HEAD)" = "1248fd8fa8cfebaece5ea992e4d951c1e18bb9d5"
+          cmake -S upstream -B "$RUNNER_TEMP/moe-build" \
+            -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
+            -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=ON \
+            -DLLAMA_BUILD_IS_DEV=OFF -DLLAMA_BUILD_UI=OFF \
+            -DLLAMA_USE_PREBUILT_UI=OFF -DGGML_METAL=ON \
+            -DGGML_METAL_EMBED_LIBRARY=ON
+          cmake --build "$RUNNER_TEMP/moe-build" --config Release \
+            --target llama-server --parallel 3
+      - name: Check both canonical launcher command profiles
+        shell: bash
+        env:
+          PYTHONPATH: src
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+          from local_llm_server.llama_server_compat import (
+              LLAMA_CPP_MOE_STREAM_PILOT_COMMIT,
+              build_llama_server_command,
+              resolve_llama_server_binary,
+          )
+
+          binary = Path(os.environ["RUNNER_TEMP"]) / "moe-build/bin/llama-server"
+          binary, compatibility = resolve_llama_server_binary({"llama_server_bin": str(binary)})
+          assert compatibility.exact_moe_stream_pilot
+          for label, config in (
+              ("mmap", {"llama_server_load_mode": "mmap"}),
+              ("expert_streaming", {"llama_server_moe_stream_cache_gib": 1,
+                                    "llama_server_moe_stream_io_threads": 2}),
+          ):
+              command = build_llama_server_command(
+                  binary=binary, model_path="/nonexistent/pilot.gguf", mmproj_path=None,
+                  host="127.0.0.1", port=8091,
+                  cfg={"ctx_size": 1024, "llama_server_fit": False,
+                       "llama_server_cache_ram_mib": 0, "n_batch": 128,
+                       "n_ubatch": 128, **config}, compatibility=compatibility,
+              )
+              # --help follows assembled flags; no model is downloaded or loaded.
+              result = subprocess.run(command + ["--help"], capture_output=True,
+                                      text=True, timeout=30, check=False)
+              if result.returncode or "invalid argument" in result.stderr.lower():
+                  raise SystemExit(f"{label} CLI parsing failed (exit {result.returncode})")
+              print(f"{label} CLI accepted; no model executed")
+          print(json.dumps({
+              "source_commit": LLAMA_CPP_MOE_STREAM_PILOT_COMMIT,
+              "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+              "compatibility": compatibility.profile,
+              "inference_exercised": False,
+              "representative_memory_evidence": False,
+          }, sort_keys=True))
+          PY

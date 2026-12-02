@@ -1,7 +1,7 @@
 # Current State
 
 Status: active
-Last reviewed: 2026-11-16
+Last reviewed: 2026-12-03
 
 Korgis / Local LLM Server is a local-first multi-backend AI runtime
 control plane; Local LLM Studio provides browser control. Hosted tests
@@ -52,6 +52,11 @@ model eviction; post-stop memory deltas remain observational.
   nor refused SSE startup qualifies production reclamation;
   LC7 **release-blocked**. See
   `docs/workstreams/llama-cpp-v1-integration.md`.
+
+- Experimental MoE SSD streaming: pinned, conservative preflight #294
+  integrated on dev; exact backend/model verification and representative
+  Apple Silicon memory calibration remain pending. See
+  `docs/workstreams/moe-out-of-core-pilot.md` and issue #255.
 
 ## Evidence boundaries
 
