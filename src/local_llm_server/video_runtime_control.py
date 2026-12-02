@@ -65,21 +65,27 @@ class VideoRuntimeControl:
         return platform.system() == "Darwin" and platform.machine() in ("arm64", "aarch64")
 
     def start(self, profile: MemoryProfile, budget_gib: int | None, prefetch: bool | None,
-              *, force_low_memory: bool = False) -> dict:
+              *, force_low_memory: bool = False, extended_flash_attention: bool = False,
+              vae_direct_convolution: bool = False) -> dict:
         with self._lock:
             if self._shutting_down:
                 raise ValueError("Video runtime owner is shutting down.")
-            return self._start(profile, budget_gib, prefetch, force_low_memory=force_low_memory)
+            return self._start(profile, budget_gib, prefetch, force_low_memory=force_low_memory,
+                               extended_flash_attention=extended_flash_attention,
+                               vae_direct_convolution=vae_direct_convolution)
 
     def _start(self, profile: MemoryProfile, budget_gib: int | None, prefetch: bool | None,
-               *, force_low_memory: bool) -> dict:
+               *, force_low_memory: bool, extended_flash_attention: bool,
+               vae_direct_convolution: bool) -> dict:
         if not self.enabled or not self.supported():
             raise ValueError("Managed video runtime is disabled or unsupported. Enable it on Apple Silicon.")
         state = self.snapshot()
         if state["owned"] or state["status"] == "external":
             raise ValueError("Stop the existing video runtime first; external processes are never terminated by Korgis.")
         plan = plan_memory(_observer_for_platform().snapshot(), profile, budget_gib, prefetch,
-                           force_low_memory=force_low_memory)
+                           force_low_memory=force_low_memory,
+                           extended_flash_attention=extended_flash_attention,
+                           vae_direct_convolution=vae_direct_convolution)
         if not plan.force_low_memory and (plan.available_gib is None or plan.budget_gib > int(plan.available_gib) - plan.headroom_gib):
             observed = "unavailable" if plan.available_gib is None else f"{plan.available_gib:.1f} GiB (host estimate)"
             raise ValueError(

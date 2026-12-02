@@ -32,23 +32,25 @@ export function renderPhaseReport(job){
 export function createLab({state,api,active,selected,refresh,selectJob}){
   let data={suites:[],busy:false,enabled:false},selectedSuite='',saving=false;
   const cases=$('lab-cases');
-  function addCase(budget=8,decoder='safe',profile='low-memory',prefetch=false){
+  function addCase(budget=8,decoder='safe',profile='low-memory',prefetch=false,extendedFA=false,directVAE=false){
     if(cases.children.length>=12)return;
     const row=el('tr');
     const p=choose([['low-memory','Disk streaming'],['automatic','Auto-fit'],['performance','Resident diffusion']],profile,'Trial memory profile');
     const b=el('input');b.type='number';b.min=4;b.max=22;b.value=budget;b.setAttribute('aria-label','Trial budget');
     const d=choose([['safe','Spatial + temporal'],['temporal','Temporal only'],['full','Full decode'],['tile384','384 tile + temporal'],['tile512','512 tile + temporal']],decoder,'Trial decoder');
     const f=el('input');f.type='checkbox';f.checked=prefetch;f.setAttribute('aria-label','Trial prefetch');
+    const a=el('input');a.type='checkbox';a.checked=extendedFA;a.setAttribute('aria-label','Trial extended Flash Attention');
+    const v=el('input');v.type='checkbox';v.checked=directVAE;v.setAttribute('aria-label','Trial direct VAE convolution');
     const remove=el('button','Remove','text-btn');remove.type='button';remove.onclick=()=>{row.remove();render();};
-    for(const node of [p,b,d,f,remove]){const cell=el('td');cell.append(node);row.append(cell);}
-    row.controls={p,b,d,f,remove};cases.append(row);
-    for(const node of [p,b,d,f])node.addEventListener('change',render);
+    for(const node of [p,b,d,f,a,v,remove]){const cell=el('td');cell.append(node);row.append(cell);}
+    row.controls={p,b,d,f,a,v,remove};cases.append(row);
+    for(const node of [p,b,d,f,a,v])node.addEventListener('change',render);
     render();
   }
   function payload(){
     return [...cases.children].map((row,i)=>{
-      const {p,b,d,f}=row.controls,mode=d.value;
-      return {label:'Trial '+(i+1),profile:p.value,budget_gib:Number(b.value),prefetch:f.checked,
+      const {p,b,d,f,a,v}=row.controls,mode=d.value;
+      return {label:'Trial '+(i+1),profile:p.value,budget_gib:Number(b.value),prefetch:f.checked,extended_flash_attention:a.checked,vae_direct_convolution:v.checked,
         spatial_tiling:mode==='safe'||mode.startsWith('tile'),temporal_tiling:mode!=='full',
         tile_size:mode==='tile384'?384:mode==='tile512'?512:256,tile_overlap:.5};
     });
@@ -78,7 +80,7 @@ export function createLab({state,api,active,selected,refresh,selectJob}){
     for(const {c,j} of runs){
       const row=el('tr');const cfg=c.config,ph=j?.performance?.phase_seconds||{},load=j?.performance?.tensor_loading?.diffusion?.operations;
       const decoder=cfg.spatial_tiling?'tile '+cfg.tile_size:cfg.temporal_tiling?'temporal':'full';
-      const title=cfg.label+' · '+cfg.budget_gib+' GiB · '+cfg.profile+' · '+decoder+(cfg.prefetch?' · prefetch':'');
+      const title=cfg.label+' · '+cfg.budget_gib+' GiB · '+cfg.profile+' · '+decoder+(cfg.prefetch?' · prefetch':'')+(cfg.extended_flash_attention?' · auto FA':'')+(cfg.vae_direct_convolution?' · direct VAE':'');
       [title,c.status,seconds(ph.total),seconds(ph.text_encoding),seconds(ph.diffusion),seconds(ph.video_vae),load??'—',gib(j?.performance?.min_available_memory_bytes),j?.performance?.sample_mean_gpu_utilization_pct==null?'—':j.performance.sample_mean_gpu_utilization_pct.toFixed(1)+'%',gib(j?.performance?.swapout_bytes_delta)].forEach((value,i)=>row.append(el('td',value,[3,6,7,8,9].includes(i)?'extra-metric':undefined)));
       const actions=el('td');const links=el('div',null,'lab-links');
       if(j){const view=el('button','View','text-btn');view.onclick=()=>{selectJob(j.id);$('lab-dialog').close();};links.append(view,link('JSON',API+'/jobs/'+j.id+'/report'));if(['completed','failed','cancelled','lost'].includes(j.status))links.append(link('ZIP',API+'/jobs/'+j.id+'/export'));if(j.performance?.phase_seconds)links.append(link('Log',API+'/jobs/'+j.id+'/log'));}
@@ -88,14 +90,14 @@ export function createLab({state,api,active,selected,refresh,selectJob}){
   function render(){
     if(!$('lab-dialog').open)return;
     fillSources();results();
-    const busy=data.busy||saving,force=$('lab-force').checked;
-    for(const row of cases.children){const {p,b,d,f,remove}=row.controls;if(force){p.value='low-memory';f.checked=false;}p.disabled=busy||force;f.disabled=busy||force;b.disabled=d.disabled=remove.disabled=busy;}
+    const busy=data.busy||saving,metalPreset=['metal','kernels'].includes($('lab-preset').value);if(metalPreset)$('lab-force').checked=false;const force=$('lab-force').checked;
+    for(const row of cases.children){const {p,b,d,f,a,v,remove}=row.controls;if(force){p.value='low-memory';f.checked=false;}p.disabled=busy||force;f.disabled=busy||force;b.disabled=d.disabled=a.disabled=v.disabled=remove.disabled=busy;}
     const rows=payload(),valid=rows.length&&rows.every(c=>Number.isInteger(c.budget_gib)&&c.budget_gib>=4&&c.budget_gib<=22);
     const ready=state.connected&&data.enabled&&state.runtime?.enabled&&!state.runtime?.owned&&state.runtime?.status!=='external'&&!active();
     $('lab-run').disabled=busy||!ready||!$('lab-source').value||!valid;
     $('lab-cancel').disabled=!data.busy||saving;
     $('lab-preset').disabled=busy;
-    $('lab-add').disabled=busy||rows.length>=12;$('lab-source').disabled=busy;$('lab-force').disabled=busy;
+    $('lab-add').disabled=busy||rows.length>=12;$('lab-source').disabled=busy;$('lab-force').disabled=busy||metalPreset;
     set('lab-ready',busy?'Suite owns the runtime.':!ready?'Stop runtime and finish/recover existing jobs first.':'Ready for sequential trials.');
   }
   $('open-lab').onclick=()=>{$('lab-dialog').showModal();fillSources();if(selected()?.status==='completed'&&selected().request.seed>=0)$('lab-source').value=selected().id;render();};
@@ -104,7 +106,7 @@ export function createLab({state,api,active,selected,refresh,selectJob}){
   $('lab-history').onchange=()=>{selectedSuite=$('lab-history').value;results();};
   $('lab-metrics').onchange=()=>{document.querySelector('.lab-result-table').classList.toggle('show-metrics',$('lab-metrics').checked);};
   $('lab-add').onclick=()=>{ $('lab-preset').value='custom';addCase(12); };
-  function preset(){const mode=$('lab-preset').value;if(mode==='custom'){$('lab-matrix').open=true;set('lab-preset-hint','Choose any combination. Change one parameter at a time for interpretable results.');return;}cases.replaceChildren();if(mode==='budget'){for(const b of [8,12,16,22])addCase(b);set('lab-preset-hint','Tests whether a larger workspace reduces repeated loading. Four sequential generations.');}else if(mode==='decoder'){addCase(8,'safe');addCase(8,'temporal');set('lab-preset-hint','Isolates decoder tiling at 8 GiB. Adjust both budgets together if needed.');}else{addCase(8,'safe','low-memory',false);addCase(8,'safe','low-memory',true);set('lab-preset-hint','Tests whether prefetch improves speed at 8 GiB. Forced mode disables prefetch; do not combine them.');}render();}
+  function preset(){const mode=$('lab-preset').value;if(mode==='custom'){$('lab-matrix').open=true;set('lab-preset-hint','Choose any combination. Change one parameter at a time for interpretable results.');return;}cases.replaceChildren();if(mode==='budget'){for(const b of [8,12,16,22])addCase(b);set('lab-preset-hint','Tests whether a larger workspace reduces repeated loading. Four sequential generations.');}else if(mode==='decoder'){addCase(8,'safe');addCase(8,'temporal');set('lab-preset-hint','Isolates decoder tiling at 8 GiB. Adjust both budgets together if needed.');}else if(mode==='metal'){addCase(22,'temporal','low-memory',false);addCase(22,'temporal','performance',false);set('lab-preset-hint','Same 22 GiB budget and temporal decoder; compare streaming with resident diffusion and VAE. Requires normal memory admission.');}else if(mode==='kernels'){addCase(22,'temporal','performance',false);addCase(22,'temporal','performance',false,false,true);addCase(22,'temporal','performance',false,true,false);set('lab-preset-hint','Three independent trials: baseline, direct VAE convolution, and extended Flash Attention. Each changes only one kernel option.');}else{addCase(8,'safe','low-memory',false);addCase(8,'safe','low-memory',true);set('lab-preset-hint','Tests whether prefetch improves speed at 8 GiB. Forced mode disables prefetch; do not combine them.');}render();}
   $('lab-preset').onchange=preset;
   $('lab-run').onclick=async()=>{if($('lab-run').disabled)return;if($('lab-force').checked&&!confirm('Bypass available-memory admission for all selected streaming trials? Save other work.'))return;saving=true;render();set('lab-error','');try{const suite=await api('/benchmarks',{source_job_id:$('lab-source').value,cases:payload(),force_low_memory:$('lab-force').checked});data={...data,busy:true,suites:[suite,...data.suites]};selectedSuite=suite.id;}catch(e){set('lab-error',e.message);}finally{saving=false;render();refresh();}};
   $('lab-cancel').onclick=async()=>{saving=true;render();try{await api('/benchmarks/cancel',{});}catch(e){set('lab-error',e.message);}finally{saving=false;render();refresh();}};

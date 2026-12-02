@@ -4,7 +4,7 @@ const $=id=>document.getElementById(id);
 const set=(id,v)=>{const e=$(id);if(e.textContent!==String(v??'—'))e.textContent=String(v??'—');};
 function runtimeError(raw){set('runtime-error-raw',raw||'');set('runtime-error',explainRuntimeError(raw));if(!raw)$('runtime-error-details').open=false;}
 const API='/api/v1/video-studio';
-const state={runtime:null,caps:null,jobs:[],selected:null,connected:false,busy:false,polling:false,revision:0,image:null,profile:{profile:'automatic',budget_gib:null,prefetch:true}};
+const state={runtime:null,caps:null,jobs:[],selected:null,connected:false,busy:false,polling:false,revision:0,image:null,profile:{profile:'automatic',budget_gib:null,prefetch:true,extended_flash_attention:false,vae_direct_convolution:false}};
 const request=async(path,body)=>{
   const response=await fetch(path,{cache:'no-store',...(body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}),signal:AbortSignal.timeout(25000)});
   const data=await response.json();
@@ -54,7 +54,7 @@ function renderRuntime(){
   $('start').disabled=!state.connected||!enabled||!r?.platform_supported||owned||r?.status==='external'||active()||state.busy||lab.busy;
   $('force-start').disabled=$('start').disabled;
   $('start').hidden=owned||lab.busy;$('stop').hidden=!owned||lab.busy;
-  set('applied-runtime',p?'Active: '+p.profile+' · '+p.backend_budget_gib+' GiB · prefetch '+(p.prefetch?'on':'off')+(p.force_low_memory?' · forced streaming':''):'No active runtime.');
+  set('applied-runtime',p?'Active: '+p.profile+' · '+p.backend_budget_gib+' GiB · prefetch '+(p.prefetch?'on':'off')+(p.force_low_memory?' · forced streaming':'')+(p.extended_flash_attention?' · auto FA':'')+(p.vae_direct_convolution?' · direct VAE':''):'No active runtime.');
   if(r?.error&&!$('runtime-error-raw').textContent)runtimeError(r.error);
   $('runtime-alert').hidden=!$('runtime-error').textContent;
   $('runtime-settings').disabled=false;
@@ -108,7 +108,7 @@ function renderSelection(){
   if(j?.status==='completed')$('download').href=API+'/jobs/'+j.id+'/content';
   renderPhaseReport(j);
   $('used-settings').hidden=!j;set('used-prompt',j?.request.prompt||'');
-  const config=j?[decoderName(j.request),j.request.seed,j.startup_plan?.profile||'Not recorded',j.startup_plan?.backend_budget_gib!=null?j.startup_plan.backend_budget_gib+' GiB':'Not recorded',typeof j.startup_plan?.prefetch==='boolean'?(j.startup_plan.prefetch?'On':'Off'):'Not recorded']:['—','—','—','—','—'];
+  const config=j?[decoderName(j.request),j.request.seed,j.startup_plan?.profile||'Not recorded',j.startup_plan?.backend_budget_gib!=null?j.startup_plan.backend_budget_gib+' GiB':'Not recorded',typeof j.startup_plan?.prefetch==='boolean'?(j.startup_plan.prefetch?'On':'Off'):'Not recorded',...['extended_flash_attention','vae_direct_convolution'].map(k=>typeof j.startup_plan?.[k]==='boolean'?(j.startup_plan[k]?'Requested':'Off'):'Not recorded')]:['—','—','—','—','—','—','—'];
   [...$('job-config').querySelectorAll('dd')].forEach((e,i)=>e.textContent=config[i]);
 }
 function renderLive(j){
@@ -156,9 +156,9 @@ async function mutate(action,errorId='runtime-error'){
 }
 function loadProfile(){
   const p=state.profile;document.querySelector('[name=profile][value="'+p.profile+'"]').checked=true;
-  $('budget').value=p.budget_gib??'';$('prefetch').checked=p.prefetch;
+  $('budget').value=p.budget_gib??'';$('prefetch').checked=p.prefetch;$('extended-flash').checked=!!p.extended_flash_attention;$('direct-vae').checked=!!p.vae_direct_convolution;
 }
-function readProfile(){return {profile:document.querySelector('[name=profile]:checked').value,budget_gib:$('budget').value?num('budget'):null,prefetch:$('prefetch').checked};}
+function readProfile(){return {profile:document.querySelector('[name=profile]:checked').value,budget_gib:$('budget').value?num('budget'):null,prefetch:$('prefetch').checked,extended_flash_attention:$('extended-flash').checked,vae_direct_convolution:$('direct-vae').checked};}
 function openMemory(){loadProfile();const owned=state.runtime?.owned;for(const e of $('memory-dialog').querySelectorAll('input'))e.disabled=!!owned||lab.busy;$('check-plan').disabled=!!owned||lab.busy;set('plan-result',owned?'Stop the runtime to modify startup settings.':'');$('runtime-advanced').open=false;$('runtime-override').open=!!$('runtime-error').textContent&&!owned;$('runtime-diagnostics').open=false;$('memory-dialog').showModal();}
 function closeMemory(){if(!$('budget').checkValidity()){$('budget').reportValidity();return;}if(!state.runtime?.owned&&!lab.busy){state.profile=readProfile();try{localStorage.setItem('korgis-video-profile',JSON.stringify(state.profile));}catch{}}$('memory-dialog').close();renderRuntime();}
 async function refreshLogs(){try{set('logs',(await api('/runtime/logs')).text||'No logs yet.');}catch(e){set('logs',e.message);}}
@@ -186,7 +186,7 @@ $('recover').addEventListener('click',()=>{if(confirm('Mark unfinished jobs as l
 $('runtime-settings').addEventListener('click',openMemory);$('runtime-help').addEventListener('click',openMemory);
 $('close-memory').addEventListener('click',()=>$('memory-dialog').close());$('save-memory').addEventListener('click',closeMemory);
 for(const e of document.querySelectorAll('[name=profile]'))e.addEventListener('change',()=>{$('prefetch').checked=e.value!=='low-memory';set('plan-result','');});
-$('check-plan').addEventListener('click',async()=>{const p=readProfile(),params=new URLSearchParams({profile:p.profile,prefetch:String(p.prefetch)});if(p.budget_gib!=null)params.set('budget_gib',p.budget_gib);try{const plan=await api('/memory-plan?'+params);set('plan-result',plan.backend_budget_gib+' GiB · '+Object.entries(plan.placement).map(([k,v])=>k+': '+v).join(' · ')+'. '+plan.warnings.join(' '));}catch(e){set('plan-result',e.message);}});
+$('check-plan').addEventListener('click',async()=>{const p=readProfile(),params=new URLSearchParams({profile:p.profile,prefetch:String(p.prefetch),extended_flash_attention:String(p.extended_flash_attention),vae_direct_convolution:String(p.vae_direct_convolution)});if(p.budget_gib!=null)params.set('budget_gib',p.budget_gib);try{const plan=await api('/memory-plan?'+params);set('plan-result',plan.backend_budget_gib+' GiB · '+Object.entries(plan.placement).map(([k,v])=>k+': '+v).join(' · ')+'. '+plan.warnings.join(' '));}catch(e){set('plan-result',e.message);}});
 $('open-logs').addEventListener('click',()=>{$('memory-dialog').close();$('logs-dialog').showModal();refreshLogs();});$('close-logs').addEventListener('click',()=>$('logs-dialog').close());$('refresh-logs').addEventListener('click',refreshLogs);
 function theme(t){document.documentElement.dataset.theme=t;$('theme').textContent=t==='dark'?'☀':'☾';$('theme').setAttribute('aria-label','Switch to '+(t==='dark'?'light':'dark')+' theme');try{localStorage.setItem('korgis-video-theme',t);}catch{}}
 $('theme').addEventListener('click',()=>theme(document.documentElement.dataset.theme==='dark'?'light':'dark'));try{theme(localStorage.getItem('korgis-video-theme')==='light'?'light':'dark');}catch{}

@@ -24,6 +24,8 @@ class BenchmarkCase(BaseModel):
     profile: MemoryProfile = "low-memory"
     budget_gib: int = Field(ge=4, le=22)
     prefetch: bool = False
+    extended_flash_attention: bool = False
+    vae_direct_convolution: bool = False
     spatial_tiling: bool = True
     temporal_tiling: bool = True
     tile_size: Literal[128, 256, 384, 512, 768] = 256
@@ -115,7 +117,9 @@ class BenchmarkLab:
             elif suite["status"] == "pending":
                 config = case["config"]
                 control.start(config["profile"], config["budget_gib"], config["prefetch"],
-                              force_low_memory=suite["force_low_memory"])
+                              force_low_memory=suite["force_low_memory"],
+                              extended_flash_attention=config.get("extended_flash_attention", False),
+                              vae_direct_convolution=config.get("vae_direct_convolution", False))
                 case["status"] = suite["status"] = "starting"
             elif suite["status"] == "starting":
                 state = control.snapshot()

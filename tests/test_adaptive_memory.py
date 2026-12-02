@@ -98,3 +98,18 @@ def test_forced_budget_can_be_tuned_without_exceeding_physical_ceiling():
         plan_memory(snapshot(32, 6), budget_gib=23, force_low_memory=True)
     with pytest.raises(ValueError):
         plan_memory(snapshot(16, 6), budget_gib=13, force_low_memory=True)
+
+
+def test_metal_kernel_options_are_independent_and_recorded():
+    base = plan_memory(snapshot(), "performance", 22, False)
+    assert base.placement == {"diffusion": "metal", "te": "disk", "vae": "metal"}
+    assert "off,diffusion=on" in base.arguments()
+    assert "--conv-direct" not in base.arguments()
+    direct = plan_memory(snapshot(), "performance", 22, False, vae_direct_convolution=True)
+    assert "auto,vae=on" in direct.arguments()
+    assert "off,diffusion=on" in direct.arguments()
+    assert direct.public()["vae_direct_convolution"] is True
+    flash = plan_memory(snapshot(), "performance", 22, False, extended_flash_attention=True)
+    assert "auto,diffusion=on" in flash.arguments()
+    assert "--conv-direct" not in flash.arguments()
+    assert flash.public()["extended_flash_attention"] is True

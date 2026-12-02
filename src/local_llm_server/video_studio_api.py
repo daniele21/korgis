@@ -47,6 +47,8 @@ class RuntimeStartRequest(BaseModel):
     budget_gib: int | None = Field(default=None, ge=4, le=256)
     prefetch: bool | None = None
     force_low_memory: bool = False
+    extended_flash_attention: bool = False
+    vae_direct_convolution: bool = False
 
 
 def require_loopback(request: APIRequest) -> None:
@@ -349,7 +351,9 @@ def install_video_studio_api(application: FastAPI) -> FastAPI:
                 raise HTTPException(409, "Unload other resident models in Models & Runtimes before starting video.")
             try:
                 return control.start(payload.profile, payload.budget_gib, payload.prefetch,
-                                     force_low_memory=payload.force_low_memory)
+                                     force_low_memory=payload.force_low_memory,
+                                     extended_flash_attention=payload.extended_flash_attention,
+                                     vae_direct_convolution=payload.vae_direct_convolution)
             except (OSError, ValueError) as exc:
                 raise HTTPException(409, str(exc)) from exc
 
@@ -410,10 +414,13 @@ def install_video_studio_api(application: FastAPI) -> FastAPI:
 
     @application.get("/api/v1/video-studio/memory-plan", tags=["Video Studio"])
     def memory_plan(profile: MemoryProfile = "automatic", budget_gib: int | None = None,
-                    prefetch: bool | None = None, force_low_memory: bool = False):
+                    prefetch: bool | None = None, force_low_memory: bool = False,
+                    extended_flash_attention: bool = False, vae_direct_convolution: bool = False):
         try:
             plan = plan_memory(_observer_for_platform().snapshot(), profile, budget_gib, prefetch,
-                               force_low_memory=force_low_memory)
+                               force_low_memory=force_low_memory,
+                               extended_flash_attention=extended_flash_attention,
+                               vae_direct_convolution=vae_direct_convolution)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         return plan.public()

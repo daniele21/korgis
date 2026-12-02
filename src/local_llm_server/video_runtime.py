@@ -32,7 +32,7 @@ def launch_command(binary: Path, root: Path, port: int, plan: MemoryPlan) -> lis
             raise ValueError(f"Missing or empty LTX artifact: {path}")
         args += [flag, str(path)]
     return args + plan.arguments() + [
-        "--diffusion-fa", "--listen-ip", "127.0.0.1", "--listen-port", str(port),
+        "--listen-ip", "127.0.0.1", "--listen-port", str(port),
     ]
 
 
@@ -42,6 +42,8 @@ def main() -> None:
     parser.add_argument("--budget-gib", type=int)
     parser.add_argument("--headroom-gib", type=int, default=4)
     parser.add_argument("--prefetch", action=argparse.BooleanOptionalAction, default=None)
+    parser.add_argument("--extended-flash-attention", action="store_true")
+    parser.add_argument("--vae-direct-convolution", action="store_true")
     parser.add_argument("--port", type=int, default=8095)
     parser.add_argument("--model-dir", default=DEFAULT_ROOT)
     parser.add_argument("--sd-server-bin")
@@ -51,7 +53,9 @@ def main() -> None:
         parser.error("This initial launcher targets Apple Silicon Metal.")
     try:
         snapshot = _observer_for_platform().snapshot()
-        plan = plan_memory(snapshot, args.profile, args.budget_gib, args.prefetch, args.headroom_gib)
+        plan = plan_memory(snapshot, args.profile, args.budget_gib, args.prefetch, args.headroom_gib,
+                           extended_flash_attention=args.extended_flash_attention,
+                           vae_direct_convolution=args.vae_direct_convolution)
         binary = resolve_sd_server_binary({"sd_server_bin": args.sd_server_bin})
         command = launch_command(binary, Path(args.model_dir).expanduser(), args.port, plan)
     except (ValueError, OSError) as exc:

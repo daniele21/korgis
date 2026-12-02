@@ -28,6 +28,8 @@ class MemoryPlan:
     compressed_logical_gib: float | None = None
     swap_used_gib: float | None = None
     force_low_memory: bool = False
+    extended_flash_attention: bool = False
+    vae_direct_convolution: bool = False
 
     @property
     def placement(self) -> dict[str, str]:
@@ -45,6 +47,10 @@ class MemoryPlan:
             args += ["--params-backend", ",".join(f"{k}={v}" for k, v in self.placement.items())]
         if not self.prefetch:
             args.append("--disable-prefetch")
+        # Preserve the legacy diffusion-only baseline unless explicitly opted in.
+        args += ["--flash-attn", "auto,diffusion=on" if self.extended_flash_attention else "off,diffusion=on"]
+        if self.vae_direct_convolution:
+            args += ["--conv-direct", "auto,vae=on"]
         return args
 
     def public(self) -> dict:
@@ -57,6 +63,8 @@ class MemoryPlan:
             "compressed_logical_gib": self.compressed_logical_gib,
             "swap_used_gib": self.swap_used_gib,
             "force_low_memory": self.force_low_memory,
+            "extended_flash_attention": self.extended_flash_attention,
+            "vae_direct_convolution": self.vae_direct_convolution,
             "warnings": list(self.warnings), "scope": "startup_plan_not_effective_residency",
         }
 
@@ -69,6 +77,8 @@ def plan_memory(
     headroom_gib: int = 4,
     *,
     force_low_memory: bool = False,
+    extended_flash_attention: bool = False,
+    vae_direct_convolution: bool = False,
 ) -> MemoryPlan:
     if profile not in PROFILES:
         raise ValueError("Unknown memory profile.")
@@ -127,6 +137,11 @@ def plan_memory(
         warnings.append("Resident diffusion and VAE weights can reduce decode workspace; this profile is experimental.")
     if available_gib is None:
         warnings.append("Available memory is unobserved.")
+    if extended_flash_attention:
+        warnings.append("Native auto Flash Attention probing for other modules is experimental; actual kernels depend on Metal support.")
+    if vae_direct_convolution:
+        warnings.append("Direct VAE convolution is experimental on Metal: compare output quality and speed; unsupported kernels may fail.")
     return MemoryPlan(profile, budget_gib, prefetch if prefetch is not None else profile != "low-memory",
                       headroom_gib, available_gib, total_gib, tuple(warnings),
-                      compressed_physical, compressed_logical, swap, force_low_memory)
+                      compressed_physical, compressed_logical, swap, force_low_memory,
+                      extended_flash_attention, vae_direct_convolution)
