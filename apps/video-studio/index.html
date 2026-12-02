@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Korgis · Video Studio</title>
+<link rel="icon" href="/assets/korgis-mark.png">
+<link rel="stylesheet" href="/assets/design-system.css"><link rel="stylesheet" href="/studio.css">
+<script type="module" src="/app.mjs"></script>
+</head>
+<body>
+<a class="ds-skip-link" href="#workspace">Skip to workspace</a>
+<header class="topbar">
+  <div class="brand"><img src="/assets/korgis-mark.png" alt="" width="34" height="34"><div><strong>Korgis</strong><span>Video Studio</span></div></div>
+  <div class="top-actions"><span class="local"><span class="dot"></span> Local inference</span><button class="icon-btn" id="theme" aria-label="Switch to light theme" title="Toggle theme">☀</button></div>
+</header>
+<main id="workspace">
+  <section class="page-head"><div><div class="eyebrow">CREATIVE WORKSPACE</div><h1>Video Studio</h1><p>Create, control and reproduce local video generations.</p></div><div class="connection" id="connection" role="status"><span class="dot"></span><span id="connection-label">Connecting…</span></div></section>
+  <section class="runtime-strip surface" aria-label="Runtime controls">
+    <div class="runtime-model"><div class="model-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 5h16v14H4zM8 5v14M16 5v14M4 9h4M4 15h4M16 9h4M16 15h4"/></svg></div><div><h2>LTX-2.5 Distilled</h2><p id="runtime-summary">Q4 GGUF · Metal · Checking runtime</p></div></div>
+    <div class="runtime-action"><button id="runtime-settings" class="button secondary" type="button">Memory settings</button><button id="start" class="button primary" disabled>Start runtime</button><button id="stop" class="button secondary" disabled>Stop</button><button id="recover" class="button secondary" hidden>Release interrupted jobs</button></div>
+    <p id="runtime-error" class="error full" role="alert"></p>
+  </section>
+  <div class="workspace-grid">
+    <aside class="surface composer" aria-label="Create video">
+      <div class="section-head"><h2>Create video</h2><span class="muted small">01 / Compose</span></div>
+      <form id="create">
+        <fieldset class="mode-group"><legend class="sr-only">Generation mode</legend><label><input type="radio" name="mode" value="text" checked><span>Text to video</span></label><label><input type="radio" name="mode" value="image"><span>Image to video</span></label></fieldset>
+        <div id="image-section" hidden><label class="field-label" for="image">Starting frame</label><label class="drop" id="drop" for="image"><span id="image-label">Choose PNG, JPEG or WebP</span><img id="image-preview" alt="Starting frame" hidden><input id="image" type="file" accept="image/png,image/jpeg,image/webp"></label></div>
+        <label class="field-label" for="prompt">Prompt <span id="chars">0 / 4000</span></label>
+        <textarea id="prompt" rows="5" maxlength="4000" required placeholder="Describe the subject, camera movement, lighting and sound…"></textarea>
+        <div class="section-head field-heading"><label class="field-label" for="preset">Output</label><span class="muted small">8 steps · CFG 1</span></div>
+        <select id="preset" aria-label="Resolution preset"><option value="512x320">Draft · landscape 16:10</option><option value="512x288">Draft · landscape 16:9</option><option value="288x512">Draft · portrait</option><option value="384x384">Draft · square</option><option value="768x448">Standard · landscape</option><option value="448x768">Standard · portrait</option><option value="custom">Custom dimensions</option></select>
+        <div class="fields two"><label>Width <input id="width" type="number" min="256" max="768" step="32" value="512" required></label><label>Height <input id="height" type="number" min="256" max="768" step="32" value="320" required></label></div>
+        <div class="fields two"><label>Frames <select id="frames"></select></label><label>FPS <select id="fps"><option>24</option><option>30</option></select></label></div>
+        <div class="output-summary"><span id="output-summary"></span><span id="duration"></span></div>
+        <details id="advanced" open><summary>Generation settings</summary><div class="details-body">
+          <label class="field-label" for="decoder">Decoder profile</label><select id="decoder"><option value="safe">Spatial + temporal · safe</option><option value="temporal">Temporal only · faster trial</option><option value="full">Full decode · experimental</option><option value="custom">Custom tiling</option></select><p class="hint" id="decoder-hint"></p>
+          <div id="custom-tiles" hidden><label class="check"><input type="checkbox" id="spatial" checked> Spatial tiling</label><label class="check"><input type="checkbox" id="temporal" checked> Temporal tiling</label><div class="fields two"><label>Tile size <select id="tile"><option>128</option><option selected>256</option><option>384</option><option>512</option><option>768</option></select></label><label>Overlap <select id="overlap"><option value="0">0%</option><option value="0.25">25%</option><option value="0.5" selected>50%</option></select></label></div></div>
+          <label class="field-label" for="seed">Seed</label><div class="seed-row"><input type="number" id="seed" value="42" min="0" max="2147483647" required><button type="button" class="button secondary" id="random">Random</button></div>
+          <label class="check"><input type="checkbox" id="preview" disabled> Sampling preview (extra compute)</label>
+        </div></details>
+        <div class="generate-area"><button type="submit" class="button primary generate" id="generate" disabled>Generate video <span aria-hidden="true">→</span></button><p class="hint" id="generate-hint" aria-live="polite">Start the runtime to generate.</p><p class="error" id="create-error" role="alert"></p></div>
+      </form>
+    </aside>
+    <section class="center">
+      <section class="surface player-panel" aria-label="Video preview">
+        <div class="section-head"><div><h2>Preview</h2><p class="hint" id="selected-title">No generation selected</p></div><span class="state-chip" id="job-status">Idle</span></div>
+        <div class="stage" id="stage"><div class="empty-stage"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="7" y="10" width="34" height="28" rx="4"/><path d="m20 17 11 7-11 7z"/></svg><h3>Your next video starts here</h3><p>Write a prompt and start a local generation.</p></div></div>
+        <div class="job-stats"><div><span>Elapsed</span><strong id="elapsed">—</strong></div><div><span>Sampling</span><strong id="sampling">—</strong></div><div><span>Output</span><strong id="job-output">—</strong></div></div>
+        <progress id="progress" max="100" hidden aria-label="Sampling pass progress"></progress><p id="job-note" class="hint" aria-live="polite"></p><p class="error" id="job-error" role="alert"></p>
+        <div class="player-actions"><button class="button secondary" id="reuse" disabled>Reuse settings</button><button class="button danger" id="cancel" disabled>Cancel job</button><a class="button secondary" id="download" hidden download="generation.webm">Download WebM</a></div>
+      </section>
+      <section class="surface history-panel" aria-label="Generation history"><div class="section-head"><div><h2>Generations</h2><p class="hint" id="history-count">0 jobs</p></div><select id="filter" aria-label="Filter generations"><option value="all">All</option><option value="active">Active</option><option value="completed">Completed</option><option value="failed">Failed / cancelled</option></select></div><div id="history" class="history-list"></div></section>
+    </section>
+    <aside class="surface inspector" aria-label="Runtime and system monitor">
+      <div class="section-head"><h2>Runtime</h2><span class="muted small">02 / Monitor</span></div>
+      <div class="metric"><span>Available unified memory</span><div><strong id="memory">—</strong><span id="total-memory"></span></div><meter id="memory-meter" min="0" max="1" value="0" hidden aria-label="Available system memory fraction"></meter><p class="hint" id="memory-source">System observation unavailable</p></div>
+      <div class="metric compact"><span>Thermal pressure</span><strong id="thermal">—</strong></div>
+      <div class="inspector-section"><div class="section-head"><h3>Memory placement</h3><button class="text-btn" id="edit-memory">Configure</button></div><p class="hint" id="placement-note">No owned runtime plan.</p><dl id="placement"><div><dt>Diffusion</dt><dd>—</dd></div><div><dt>Text encoder</dt><dd>—</dd></div><div><dt>VAE</dt><dd>—</dd></div></dl></div>
+      <div class="inspector-section"><h3>Selected generation</h3><dl id="job-config"><div><dt>Decoder</dt><dd>—</dd></div><div><dt>Seed</dt><dd>—</dd></div><div><dt>Memory profile</dt><dd>—</dd></div></dl></div>
+      <div class="inspector-section"><div class="section-head"><h3>Diagnostics</h3><button class="text-btn" id="open-logs">View logs</button></div><p class="hint">SSD I/O, GPU utilization and phase timings are not measured yet.</p></div>
+    </aside>
+  </div>
+</main>
+<dialog id="memory-dialog"><div class="dialog-head"><div><h2>Memory settings</h2><p class="hint">Applied at the next runtime launch.</p></div><button class="icon-btn" id="close-memory" aria-label="Close memory settings">×</button></div><fieldset id="profile-group"><legend class="field-label">Startup profile</legend><label class="profile-option"><input type="radio" name="profile" value="automatic" checked><div><strong>Automatic</strong><p>Delegate placement to native auto-fit.</p></div></label><label class="profile-option"><input type="radio" name="profile" value="performance"><div><strong>Performance</strong><p>Metal-resident diffusion and VAE; stream text encoder.</p></div></label><label class="profile-option"><input type="radio" name="profile" value="low-memory"><div><strong>Low memory</strong><p>Stream diffusion and encoder; CPU-backed VAE weights.</p></div></label></fieldset><label class="field-label" for="budget">Backend budget (GiB)</label><input id="budget" type="number" min="4" max="256" placeholder="Auto — up to 22 GiB"><label class="check"><input type="checkbox" id="prefetch" checked> Weight prefetch</label><button class="button secondary" id="check-plan">Calculate plan</button><p class="hint" id="plan-result" aria-live="polite"></p><p class="hint">Budget is not a hard physical memory cap. Stop the runtime before changing placement.</p><button class="button primary full" id="save-memory">Done</button></dialog>
+<dialog id="logs-dialog" class="log-dialog"><div class="dialog-head"><div><h2>Runtime logs</h2><p class="hint">Latest 32 KiB of the owned native process.</p></div><button class="icon-btn" id="close-logs" aria-label="Close logs">×</button></div><pre id="logs">No logs loaded.</pre><button class="button secondary" id="refresh-logs">Refresh</button></dialog>
+</body></html>

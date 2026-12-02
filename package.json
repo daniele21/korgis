@@ -2,7 +2,11 @@
   "name": "local-llm-server-e2e",
   "private": true,
   "scripts": {
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "dev:video": "node apps/video-studio/server.mjs",
+    "start:video": "node apps/video-studio/server.mjs",
+    "build:video": "node apps/video-studio/build.mjs",
+    "test:video": "node --test apps/video-studio/*.test.mjs"
   },
   "devDependencies": {
     "@playwright/test": "1.55.1"
