@@ -234,6 +234,7 @@ def install_video_studio_api(application: FastAPI) -> FastAPI:
     native = NativeVideo(int(enabled)) if enabled else None
     store = VideoStore(Path(os.getenv("KORGIS_VIDEO_STUDIO_DIR", "~/.local-llm/video-studio")).expanduser())
     control = VideoRuntimeControl(int(enabled or 8095), store.root, enabled=managed)
+    application.state.video_runtime_control = control
     stopping = threading.Event()
     previous_lifespan = application.router.lifespan_context
 
@@ -266,10 +267,13 @@ def install_video_studio_api(application: FastAPI) -> FastAPI:
                 yield state
             finally:
                 stopping.set()
-                if worker is not None:
-                    worker.join(timeout=17)
-                # Own processes only; an externally launched server is untouched.
-                control.close()
+                # Stop the owned runtime before waiting for a blocked native poll.
+                # shutdown() also prevents a late request from spawning a new child.
+                try:
+                    control.shutdown()
+                finally:
+                    if worker is not None:
+                        worker.join(timeout=5)
 
     application.router.lifespan_context = lifespan
 
@@ -295,6 +299,8 @@ def install_video_studio_api(application: FastAPI) -> FastAPI:
     def start_runtime(payload: RuntimeStartRequest, request: APIRequest):
         require_loopback(request)
         with store.lock:
+            if stopping.is_set() or getattr(application.state, "shutdown", False):
+                raise HTTPException(503, "Video Studio is shutting down.")
             if any(j["status"] not in TERMINAL for j in store.list()):
                 raise HTTPException(409, "Unfinished jobs exist. Recover or cancel them before starting a new runtime.")
             manager = getattr(application.state, "runtime_manager", None)

@@ -24,6 +24,9 @@ def create_video_app():
 def main():
     import uvicorn
 
+    from .policy_server import _run_until_stopped, _shutdown_aware_server
+    from .server import begin_app_shutdown
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=1235)
     parser.add_argument("--native-port", type=int, default=8095)
@@ -35,9 +38,14 @@ def main():
     app = create_video_app()
     print(f"Video Studio: http://127.0.0.1:{args.port}/video", flush=True)
     try:
-        uvicorn.run(app, host="127.0.0.1", port=args.port, timeout_graceful_shutdown=10)
+        config = uvicorn.Config(app, host="127.0.0.1", port=args.port, timeout_graceful_shutdown=10)
+        _run_until_stopped(_shutdown_aware_server(uvicorn, config, app))
     finally:
-        app.state.runtime_manager.shutdown()
+        begin_app_shutdown(app)
+        try:
+            app.state.video_runtime_control.shutdown()
+        finally:
+            app.state.runtime_manager.shutdown()
 
 
 if __name__ == "__main__":

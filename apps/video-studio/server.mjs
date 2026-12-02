@@ -23,7 +23,8 @@ const allowed=new Map([
 ]);
 const assets=new Map([['/assets/design-system.css','design-system.css'],['/assets/korgis-mark.png','korgis-mark.png']]);
 const types={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.png':'image/png'};
-let child,closing=false;
+let child,closing=false,exitCode=0,shutdownTimer,hardTimer;
+const posix=process.platform!=='win32';
 const server=http.createServer((req,res)=>{
   res.setHeader('X-Content-Type-Options','nosniff');
   res.setHeader('Referrer-Policy','no-referrer');
@@ -60,17 +61,88 @@ const server=http.createServer((req,res)=>{
   res.writeHead(200,{'Content-Type':types[path.extname(file)]||'application/octet-stream','Content-Length':statSync(file).size});
   if(req.method==='HEAD')res.end();else createReadStream(file).pipe(res);
 });
+// Each owned child has a private process group on POSIX. The Python process
+// and its native runtime share that group; no externally started process joins it.
+function signalOwned(proc,signal,group=false){
+  if(!proc?.pid)return false;
+  try{
+    if(group&&posix)process.kill(-proc.pid,signal);
+    else if(proc.exitCode===null&&proc.signalCode===null)proc.kill(signal);
+    else return false;
+    return true;
+  }catch(e){if(e.code==='ESRCH')return false;throw e;}
+}
+function groupAlive(proc){
+  if(!proc?.pid||!posix)return false;
+  try{process.kill(-proc.pid,0);return true;}
+  catch(e){if(e.code==='ESRCH')return false;throw e;}
+}
+function finish(){
+  clearTimeout(shutdownTimer);clearTimeout(hardTimer);
+  process.exit(exitCode);
+}
+function drainGroup(proc){
+  if(!groupAlive(proc)){finish();return;}
+  // Python may have exited unexpectedly before its finally block ran.
+  signalOwned(proc,'SIGTERM',true);
+  const started=Date.now();
+  function check(){
+    if(!groupAlive(proc)){finish();return;}
+    if(Date.now()-started>=5000){
+      signalOwned(proc,'SIGKILL',true);
+      finish();return;
+    }
+    hardTimer=setTimeout(check,100);
+  }
+  check();
+}
 function stop(code=0){
-  if(closing)return;closing=true;server.close();server.closeAllConnections?.();
-  if(child&&child.exitCode===null){child.kill('SIGTERM');const timer=setTimeout(()=>{child.kill('SIGKILL');process.exit(code);},18000);timer.unref();child.once('exit',()=>{clearTimeout(timer);process.exit(code);});}
-  else process.exit(code);
+  if(closing)return;
+  closing=true;exitCode=code;
+  server.close();server.closeAllConnections?.();
+  const owned=child;
+  if(!owned?.pid){finish();return;}
+  if(owned.exitCode!==null||owned.signalCode!==null){drainGroup(owned);return;}
+  // Signal the Python owner first, giving its normal cleanup time to finish.
+  signalOwned(owned,'SIGTERM');
+  shutdownTimer=setTimeout(()=>{
+    console.error('Video Studio graceful shutdown timed out; terminating owned process group.');
+    signalOwned(owned,'SIGTERM',true);
+    hardTimer=setTimeout(()=>{signalOwned(owned,'SIGKILL',true);finish();},5000);
+  },35000);
+}
+function track(proc,onSuccess){
+  child=proc;
+  proc.on('error',e=>{console.error('Could not launch backend:',e.message);stop(1);});
+  proc.once('exit',(code,signal)=>{
+    if(closing){clearTimeout(shutdownTimer);clearTimeout(hardTimer);drainGroup(proc);return;}
+    if(code===0&&onSuccess){
+      if(groupAlive(proc)){
+        console.error('Environment preparation left an unexpected process group.');
+        stop(1);return;
+      }
+      onSuccess();return;
+    }
+    console.error('Korgis backend exited:',code??signal);
+    stop(code||1);
+  });
 }
 server.on('error',e=>{console.error(e.message);stop(1);});
 server.listen(port,host,()=>{
   console.log('\nKorgis Video Studio: '+origin+'\n');
   if(external){console.log('Using existing loopback backend at '+backendHost);return;}
-  child=spawn('uv',['run','python','-m','local_llm_server.video_studio_server','--port',String(backendPort),'--native-port',String(nativePort)],{cwd:root,stdio:'inherit',env:process.env});
-  child.on('error',e=>{console.error('Could not launch uv:',e.message);stop(1);});
-  child.on('exit',(code,signal)=>{if(!closing){console.error('Korgis backend exited:',code??signal);stop(code||1);}});
+  // uv prepares the project environment, then exits. Run its interpreter
+  // directly instead of leaving a uv wrapper between Node and Python.
+  const prepare=spawn('uv',['run','python','-c','import sys; print(sys.executable)'],{cwd:root,stdio:['ignore','pipe','inherit'],env:process.env,detached:posix});
+  let interpreter='';
+  prepare.stdout.setEncoding('utf8');
+  prepare.stdout.on('data',chunk=>{interpreter+=chunk;});
+  track(prepare,()=>{
+    const executable=interpreter.trim();
+    if(!path.isAbsolute(executable)||!existsSync(executable)){console.error('uv did not return a valid Python interpreter.');stop(1);return;}
+    const backend=spawn(executable,['-m','local_llm_server.video_studio_server','--port',String(backendPort),'--native-port',String(nativePort)],{cwd:root,stdio:['ignore','inherit','inherit'],env:process.env,detached:posix});
+    track(backend);
+  });
 });
-process.on('SIGINT',()=>stop());process.on('SIGTERM',()=>stop());
+process.on('SIGINT',()=>stop());
+process.on('SIGTERM',()=>stop());

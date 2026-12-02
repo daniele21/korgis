@@ -5,6 +5,7 @@ import os
 import platform
 import socket
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -24,6 +25,8 @@ class VideoRuntimeControl:
         self.started: float | None = None
         self.error: str | None = None
         self.log_path = root / "runtime.log"
+        self._lock = threading.RLock()
+        self._shutting_down = False
 
     def port_open(self) -> bool:
         try:
@@ -33,6 +36,10 @@ class VideoRuntimeControl:
             return False
 
     def snapshot(self) -> dict:
+        with self._lock:
+            return self._snapshot()
+
+    def _snapshot(self) -> dict:
         if self.process is not None:
             code = self.process.poll()
             if code is not None:
@@ -59,6 +66,13 @@ class VideoRuntimeControl:
 
     def start(self, profile: MemoryProfile, budget_gib: int | None, prefetch: bool | None,
               *, force_low_memory: bool = False) -> dict:
+        with self._lock:
+            if self._shutting_down:
+                raise ValueError("Video runtime owner is shutting down.")
+            return self._start(profile, budget_gib, prefetch, force_low_memory=force_low_memory)
+
+    def _start(self, profile: MemoryProfile, budget_gib: int | None, prefetch: bool | None,
+               *, force_low_memory: bool) -> dict:
         if not self.enabled or not self.supported():
             raise ValueError("Managed video runtime is disabled or unsupported. Enable it on Apple Silicon.")
         state = self.snapshot()
@@ -84,20 +98,35 @@ class VideoRuntimeControl:
         with os.fdopen(fd, "wb") as stream:
             self.process = subprocess.Popen(command, stdin=subprocess.DEVNULL,
                                             stdout=stream, stderr=subprocess.STDOUT,
-                                            start_new_session=True)
+                                            start_new_session=False)
         self.plan = plan.public()
         self.started = time.monotonic()
         self.error = None
         return self.snapshot()
 
+    def shutdown(self) -> None:
+        with self._lock:
+            self._shutting_down = True
+            self.close()
+
     def close(self) -> None:
+        with self._lock:
+            self._close()
+
+    def _close(self) -> None:
         process = self.process
         if process is not None and process.poll() is None:
-            process.terminate()
+            try:
+                process.terminate()
+            except ProcessLookupError:
+                pass
             try:
                 process.wait(timeout=10)
             except subprocess.TimeoutExpired:
-                process.kill()
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
                 process.wait(timeout=5)
         self.process = None
         self.plan = None
