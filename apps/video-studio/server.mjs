@@ -114,7 +114,7 @@ function stop(code=0){
 function track(proc,onSuccess){
   child=proc;
   proc.on('error',e=>{console.error('Could not launch backend:',e.message);stop(1);});
-  proc.once('exit',(code,signal)=>{
+  proc.once(onSuccess?'close':'exit',(code,signal)=>{
     if(closing){clearTimeout(shutdownTimer);clearTimeout(hardTimer);drainGroup(proc);return;}
     if(code===0&&onSuccess){
       if(groupAlive(proc)){

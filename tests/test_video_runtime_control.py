@@ -74,3 +74,23 @@ def test_forced_start_bypasses_only_available_memory_gate(monkeypatch, tmp_path)
     assert result["startup_plan"]["prefetch"] is False
     spawn.assert_called_once()
     control.close()
+
+
+def test_shutdown_closes_real_owned_process_and_rejects_late_start(tmp_path):
+    import subprocess
+    import sys
+
+    control = VideoRuntimeControl(8095, tmp_path, enabled=True)
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    control.process = child
+    try:
+        control.shutdown()
+        assert child.poll() is not None
+        assert control.process is None
+        with pytest.raises(ValueError, match="shutting down"):
+            control.start("automatic", None, True)
+        control.shutdown()
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
