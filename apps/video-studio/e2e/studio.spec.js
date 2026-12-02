@@ -139,5 +139,5 @@ test('Library is a separate workspace and filters historical prompts',async({pag
   await expect(page.locator('.job-row')).toHaveCount(0);
   await page.getByRole('button',{name:'Create',exact:true}).click();
   await expect(page.locator('#composer')).toBeVisible();
-  await expect(page.locator('#advanced')).not.toHaveAttribute('open','');
+  await expect(page.getByLabel('Decoder profile')).not.toBeVisible();
 });

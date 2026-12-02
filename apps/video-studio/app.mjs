@@ -1,7 +1,8 @@
-import {terminal,frameCounts,validateOutput,statusLabel,elapsed,decoderName} from './model.mjs';
+import {terminal,frameCounts,validateOutput,statusLabel,elapsed,decoderName,explainRuntimeError} from './model.mjs';
 import {createLab,renderPhaseReport} from './lab.mjs';
 const $=id=>document.getElementById(id);
 const set=(id,v)=>{const e=$(id);if(e.textContent!==String(v??'—'))e.textContent=String(v??'—');};
+function runtimeError(raw){set('runtime-error-raw',raw||'');set('runtime-error',explainRuntimeError(raw));if(!raw)$('runtime-error-details').open=false;}
 const API='/api/v1/video-studio';
 const state={runtime:null,caps:null,jobs:[],selected:null,connected:false,busy:false,polling:false,revision:0,image:null,profile:{profile:'automatic',budget_gib:null,prefetch:true}};
 const request=async(path,body)=>{
@@ -18,7 +19,7 @@ const lab=createLab({state,api,active,selected,refresh:()=>refresh(),selectJob:i
 const num=id=>Number($(id).value);
 const output=()=>({width:num('width'),height:num('height'),video_frames:num('frames'),fps:num('fps')});
 function showView(view){$('workspace-grid').dataset.view=view;$('composer').hidden=view!=='create';$('library').hidden=view!=='library';$('nav-create').setAttribute('aria-pressed',String(view==='create'));$('nav-library').setAttribute('aria-pressed',String(view==='library'));set('page-title',view==='create'?'Create a video':'Your video library');set('page-description',view==='create'?'Describe a scene. Choose an output. Generate locally.':'Review outputs, reuse settings and export results.');}
-function frameLabels(){for(const option of $('frames').options)option.textContent=(Number(option.value)/num('fps')).toFixed(2)+' s · '+option.value+' frames';}
+function frameLabels(){for(const option of $('frames').options)option.textContent=(Number(option.value)/num('fps')).toFixed(2)+' seconds';}
 function decode(){
   const m=$('decoder').value;
   return {spatial_tiling:m==='safe'||m==='custom'&&$('spatial').checked,temporal_tiling:m!=='full'&&(m!=='custom'||$('temporal').checked),tile_size:m==='custom'?num('tile'):256,tile_overlap:m==='custom'?num('overlap'):.5};
@@ -29,6 +30,7 @@ function syncForm(){
   $('custom-tiles').hidden=$('decoder').value!=='custom';
   $('custom-dimensions').hidden=$('preset').value!=='custom';
   set('preset-hint',o.width*o.height>512*320?'Higher resolution increases compute and memory.':'Draft output prioritizes experimentation over detail.');
+  const relative=o.width*o.height*o.video_frames/(512*320*33);set('duration-hint','Longer clips and higher FPS increase the number of frames needed. Selected output: '+relative.toFixed(2)+'× the default pixel-frame workload (not a time estimate).');
   set('decoder-hint',({safe:'Splits space and time into smaller pieces. Lower peak memory, but can repeat substantial decoding work.',temporal:'Keeps each spatial frame intact while splitting time. May be faster, but needs more working memory.',full:'Requests decoding without tiling. Highest memory risk; native fallback may still tile.',custom:'Choose how the decoder splits space and time. Changes affect decoding, not diffusion steps.'})[$('decoder').value]);
   set('advanced-summary',({safe:'Memory-saving',temporal:'Faster decoding',full:'Full decode',custom:'Custom'})[$('decoder').value]+' · seed '+$('seed').value);
   frameLabels();
@@ -48,11 +50,12 @@ function renderRuntime(){
   set('connection-label',!state.connected?'Backend disconnected':lab.busy?'Benchmark running':r?.status==='external'?'External runtime':ready?'Runtime connected':owned?'Runtime starting':'Runtime stopped');
   const p=r?.startup_plan;
   const profiles={'automatic':'Automatic','performance':'Prioritize speed','low-memory':'Conserve memory'};
-  set('runtime-summary',p?(p.force_low_memory?'Forced streaming · ':profiles[p.profile]+' · ')+p.backend_budget_gib+' GiB budget · '+(p.prefetch?'prefetch on':'prefetch off'):r?.error||(r?.status==='external'?'External process — stop it before using managed mode':'Next startup: '+profiles[state.profile.profile]+(state.profile.budget_gib?' · '+state.profile.budget_gib+' GiB':' · automatic budget')));
+  set('runtime-summary',p?(p.force_low_memory?'Forced streaming · ':profiles[p.profile]+' · ')+p.backend_budget_gib+' GiB budget · '+(p.prefetch?'prefetch on':'prefetch off'):(r?.error?'Startup failed':null)||(r?.status==='external'?'External process — stop it before using managed mode':'Next startup: '+profiles[state.profile.profile]+(state.profile.budget_gib?' · '+state.profile.budget_gib+' GiB':' · automatic budget')));
   $('start').disabled=!state.connected||!enabled||!r?.platform_supported||owned||r?.status==='external'||active()||state.busy||lab.busy;
   $('force-start').disabled=$('start').disabled;
   $('start').hidden=owned||lab.busy;$('stop').hidden=!owned||lab.busy;
   set('applied-runtime',p?'Active: '+p.profile+' · '+p.backend_budget_gib+' GiB · prefetch '+(p.prefetch?'on':'off')+(p.force_low_memory?' · forced streaming':''):'No active runtime.');
+  if(r?.error&&!$('runtime-error-raw').textContent)runtimeError(r.error);
   $('runtime-alert').hidden=!$('runtime-error').textContent;
   $('runtime-settings').disabled=false;
   $('stop').disabled=!state.connected||!owned||active()||state.busy||lab.busy;
@@ -104,7 +107,8 @@ function renderSelection(){
   }
   if(j?.status==='completed')$('download').href=API+'/jobs/'+j.id+'/content';
   renderPhaseReport(j);
-  const config=j?[decoderName(j.request),j.request.seed,j.startup_plan?.profile||'Not recorded']:['—','—','—'];
+  $('used-settings').hidden=!j;set('used-prompt',j?.request.prompt||'');
+  const config=j?[decoderName(j.request),j.request.seed,j.startup_plan?.profile||'Not recorded',j.startup_plan?.backend_budget_gib!=null?j.startup_plan.backend_budget_gib+' GiB':'Not recorded',typeof j.startup_plan?.prefetch==='boolean'?(j.startup_plan.prefetch?'On':'Off'):'Not recorded']:['—','—','—','—','—'];
   [...$('job-config').querySelectorAll('dd')].forEach((e,i)=>e.textContent=config[i]);
 }
 function renderLive(j){
@@ -124,11 +128,11 @@ async function refresh(){
       const wasDisconnected=!state.connected;
       state.runtime=runtime;state.caps=caps;state.jobs=data.jobs;state.connected=true;
       if(benchmarks)lab.update(benchmarks);
-      if(wasDisconnected)set('runtime-error','');
+      if(wasDisconnected)runtimeError('');
       if(!selected())state.selected=state.jobs[0]?.id||null;
       render();
     }
-  }catch(e){if(revision===state.revision){state.connected=false;set('runtime-error',e.message+' — check the npm terminal.');render();}}
+  }catch(e){if(revision===state.revision){state.connected=false;runtimeError(e.message+' — check the npm terminal.');render();}}
   try{const r=await request('/api/v1/resources'),s=r.observation?.system||{},a=s.available_memory_bytes,t=s.total_memory_bytes;
     const available=typeof a?.value==='number'?a.value:null,total=typeof t?.value==='number'?t.value:null;
     set('runtime-memory',available==null?'Memory estimate unavailable':(available/2**30).toFixed(1)+' GiB available');
@@ -145,9 +149,9 @@ async function refresh(){
   if($('logs-dialog').open)refreshLogs();
 }
 async function mutate(action,errorId='runtime-error'){
-  if(state.busy)return;state.revision++;state.busy=true;set(errorId,'');render();
+  if(state.busy)return;state.revision++;state.busy=true;if(errorId==='runtime-error')runtimeError('');else set(errorId,'');render();
   try{await action();}
-  catch(e){set(errorId,e.message);}
+  catch(e){if(errorId==='runtime-error')runtimeError(e.message);else set(errorId,e.message);}
   finally{state.busy=false;await refresh();render();}
 }
 function loadProfile(){

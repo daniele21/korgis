@@ -79,7 +79,7 @@ export function createLab({state,api,active,selected,refresh,selectJob}){
       const row=el('tr');const cfg=c.config,ph=j?.performance?.phase_seconds||{},load=j?.performance?.tensor_loading?.diffusion?.operations;
       const decoder=cfg.spatial_tiling?'tile '+cfg.tile_size:cfg.temporal_tiling?'temporal':'full';
       const title=cfg.label+' · '+cfg.budget_gib+' GiB · '+cfg.profile+' · '+decoder+(cfg.prefetch?' · prefetch':'');
-      for(const value of [title,c.status,seconds(ph.total),seconds(ph.text_encoding),seconds(ph.diffusion),seconds(ph.video_vae),load??'—',gib(j?.performance?.min_available_memory_bytes),j?.performance?.sample_mean_gpu_utilization_pct==null?'—':j.performance.sample_mean_gpu_utilization_pct.toFixed(1)+'%',gib(j?.performance?.swapout_bytes_delta)])row.append(el('td',value));
+      [title,c.status,seconds(ph.total),seconds(ph.text_encoding),seconds(ph.diffusion),seconds(ph.video_vae),load??'—',gib(j?.performance?.min_available_memory_bytes),j?.performance?.sample_mean_gpu_utilization_pct==null?'—':j.performance.sample_mean_gpu_utilization_pct.toFixed(1)+'%',gib(j?.performance?.swapout_bytes_delta)].forEach((value,i)=>row.append(el('td',value,[3,6,7,8,9].includes(i)?'extra-metric':undefined)));
       const actions=el('td');const links=el('div',null,'lab-links');
       if(j){const view=el('button','View','text-btn');view.onclick=()=>{selectJob(j.id);$('lab-dialog').close();};links.append(view,link('JSON',API+'/jobs/'+j.id+'/report'));if(['completed','failed','cancelled','lost'].includes(j.status))links.append(link('ZIP',API+'/jobs/'+j.id+'/export'));if(j.performance?.phase_seconds)links.append(link('Log',API+'/jobs/'+j.id+'/log'));}
       actions.append(links);row.append(actions);tbody.append(row);
@@ -102,6 +102,7 @@ export function createLab({state,api,active,selected,refresh,selectJob}){
   $('close-lab').onclick=()=>$('lab-dialog').close();
   $('lab-source').onchange=render;$('lab-force').onchange=render;
   $('lab-history').onchange=()=>{selectedSuite=$('lab-history').value;results();};
+  $('lab-metrics').onchange=()=>{document.querySelector('.lab-result-table').classList.toggle('show-metrics',$('lab-metrics').checked);};
   $('lab-add').onclick=()=>{ $('lab-preset').value='custom';addCase(12); };
   function preset(){const mode=$('lab-preset').value;if(mode==='custom'){$('lab-matrix').open=true;set('lab-preset-hint','Choose any combination. Change one parameter at a time for interpretable results.');return;}cases.replaceChildren();if(mode==='budget'){for(const b of [8,12,16,22])addCase(b);set('lab-preset-hint','Tests whether a larger workspace reduces repeated loading. Four sequential generations.');}else if(mode==='decoder'){addCase(8,'safe');addCase(8,'temporal');set('lab-preset-hint','Isolates decoder tiling at 8 GiB. Adjust both budgets together if needed.');}else{addCase(8,'safe','low-memory',false);addCase(8,'safe','low-memory',true);set('lab-preset-hint','Tests whether prefetch improves speed at 8 GiB. Forced mode disables prefetch; do not combine them.');}render();}
   $('lab-preset').onchange=preset;

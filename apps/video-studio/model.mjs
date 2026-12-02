@@ -19,3 +19,22 @@ export function elapsed(ms){
 export function decoderName(r){
   return r.spatial_tiling===false?(r.temporal_tiling===false?'Full decode':'Temporal only'):(r.temporal_tiling===false?'Spatial only':'Spatial + temporal');
 }
+
+
+export function explainRuntimeError(raw){
+  const message=String(raw||'');
+  if(!message)return '';
+  if(/insufficient memory|available memory:|memory headroom|backend budget must be/i.test(message))
+    return 'Not enough available memory for this startup plan. Free memory, lower the budget, or explicitly choose Start despite low memory.';
+  if(/sd-server binary not found/i.test(message))
+    return 'The native video engine was not found. Configure LOCAL_LLM_SD_SERVER_BIN in the terminal before starting Studio.';
+  if(/external|address already in use|existing video runtime/i.test(message))
+    return 'Another runtime owns the video port. Stop that process before starting a managed runtime.';
+  if(/unfinished jobs|active jobs/i.test(message))
+    return 'There are unfinished jobs. Wait for them to finish, cancel them, or recover interrupted jobs before restarting.';
+  if(/exited|timeout|did not open/i.test(message))
+    return 'The runtime stopped or did not become ready. Open diagnostics to inspect the native log.';
+  if(/disconnected|unavailable|failed to fetch|check the npm terminal/i.test(message))
+    return 'Studio cannot reach its backend. Check the npm terminal and confirm the server is running.';
+  return 'The runtime could not complete this action. Review the technical details and runtime settings.';
+}
