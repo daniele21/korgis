@@ -32,7 +32,7 @@ from .adaptive_memory import MemoryProfile, plan_memory
 from .resource_observation import _observer_for_platform
 from .video_runtime_control import VideoRuntimeControl
 from .video_benchmark import BenchmarkLab, BenchmarkRequest
-from .video_performance import begin_capture, sample_capture, finish_capture
+from .video_performance import begin_capture, sample_capture, finish_capture, update_live_phase
 
 MODEL = "ltx-2.5-distilled-gguf-q4"
 SIGMAS = [1, .99375, .9875, .98125, .975, .909375, .725, .421875, 0]
@@ -253,7 +253,13 @@ def install_video_studio_api(application: FastAPI) -> FastAPI:
             process = control.process
             sample_capture(capture, process.pid if process is not None else None)
         updated = observe(store, engine(), job)
+        if updated["status"] == "generating" and capture is not None:
+            phase = update_live_phase(capture, control.log_path)
+            if phase != updated.get("live_phase"):
+                updated["live_phase"] = phase
+                store.save(updated)
         if updated["status"] in TERMINAL and capture is not None:
+            updated.pop("live_phase", None)
             updated["performance"] = finish_capture(capture, control.log_path, store.path(job["id"]))
             captures.pop(job["id"], None)
             store.save(updated)
@@ -322,7 +328,11 @@ def install_video_studio_api(application: FastAPI) -> FastAPI:
             return {"enabled": False, "owned": False, "status": "external" if enabled else "disabled"}
         require_loopback(request)
         with store.lock:
-            return control.snapshot()
+            result = control.snapshot()
+            ui_port = os.getenv("KORGIS_VIDEO_UI_PORT")
+            if ui_port and ui_port.isdecimal() and 1 <= int(ui_port) <= 65535:
+                result["studio_url"] = f"http://127.0.0.1:{int(ui_port)}/"
+            return result
 
     @application.post("/api/v1/video-studio/runtime/start", status_code=202, tags=["Video Studio"])
     def start_runtime(payload: RuntimeStartRequest, request: APIRequest):
@@ -439,6 +449,7 @@ def install_video_studio_api(application: FastAPI) -> FastAPI:
             concurrent = [j for j in store.list() if j["status"] not in TERMINAL]
             for previous in concurrent:
                 if captures.pop(previous["id"], None) is not None:
+                    previous.pop("live_phase", None)
                     previous["performance"] = {"status": "unavailable", "reason": "Overlapping queued jobs prevent reliable log attribution."}
                     store.save(previous)
             capture = begin_capture(control.log_path) if managed and not concurrent else None

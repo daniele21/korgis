@@ -144,6 +144,7 @@
         state.polling=true;
         try {
             state.runtime=await api('/runtime');
+            if(state.runtime.studio_url && /^http:\/\/127\.0\.0\.1:\d+\/$/.test(state.runtime.studio_url) && window.location.pathname==='/video'){window.location.replace(state.runtime.studio_url);return;}
             const caps=await api('/capabilities');
             state.ready=caps.ready;
             q('engine').classList.toggle('ready',caps.ready);

@@ -86,3 +86,24 @@ def test_import_matches_historical_dimensions_and_duration(tmp_path):
     assert result["sample_count"] == 0
     assert result["timing_source"] == "operator_imported_native_log"
     assert json.loads((folder / "job.json").read_text())["performance"]["phase_seconds"]["diffusion"] == 5
+
+
+def test_live_phases_are_incremental_and_never_guessed(tmp_path):
+    from local_llm_server.video_performance import update_live_phase
+
+    log = tmp_path / "runtime.log"
+    log.write_text("ltx_video_vae build from previous run\n")
+    capture = begin_capture(log)
+    assert update_live_phase(capture, log) is None
+    with log.open("a") as stream:
+        stream.write("get_learned_condition started\nltxav bu")
+    assert update_live_phase(capture, log)["phase"] == "text_encoding"
+    with log.open("a") as stream:
+        stream.write("ild cached graph cut plan\n")
+    assert update_live_phase(capture, log)["phase"] == "diffusion"
+    with log.open("a") as stream:
+        stream.write("ltx_video_vae build cached graph cut plan\n")
+    assert update_live_phase(capture, log)["phase"] == "video_vae"
+    with log.open("a") as stream:
+        stream.write("decode_first_stage completed, taking 10s\n")
+    assert update_live_phase(capture, log)["phase"] == "saving"

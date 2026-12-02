@@ -37,35 +37,40 @@ test('desktop workflow preserves exact baseline and sends selected decoder',asyn
   const calls=await mockApi(page);
   await page.setViewportSize({width:1440,height:1000});
   await page.goto('/');
-  await expect(page.getByRole('heading',{name:'Video Studio',exact:true})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Create a video',exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'Start runtime'})).toBeEnabled();
-  await page.getByRole('button',{name:'Memory settings'}).click();
+  await page.getByRole('button',{name:'Runtime settings'}).click();
   await expect(page.getByRole('dialog')).toBeVisible();
+  await page.getByText('Advanced memory controls',{exact:true}).click();
   await page.getByRole('button',{name:'Calculate plan'}).click();
   await expect(page.locator('#plan-result')).toContainText('22 GiB');
   await page.getByRole('button',{name:'Done'}).click();
   await page.getByRole('button',{name:'Start runtime'}).click();
   await expect(page.locator('#connection-label')).toHaveText('Runtime connected');
   await page.getByLabel('Prompt').fill('A cat in a Japanese garden');
+  await expect(page.getByLabel('Decoder profile')).not.toBeVisible();
+  await page.getByText('Advanced generation settings',{exact:true}).click();
   await page.getByLabel('Decoder profile').selectOption('temporal');
   await expect(page.locator('#output-summary')).toHaveText('512 × 320 · 33 frames');
   await page.getByRole('button',{name:'Generate video'}).click();
   await expect(page.locator('#job-status')).toHaveText('Queued');
   await expect(page.getByRole('button',{name:'Stop',exact:true})).toBeDisabled();
   expect(calls.at(-1)).toMatchObject({width:512,height:320,video_frames:33,fps:24,seed:42,spatial_tiling:false,temporal_tiling:true});
+  await page.getByRole('button',{name:'Runtime settings'}).click();
+  await page.getByText('System resources & diagnostics',{exact:true}).click();
   await page.getByRole('button',{name:'View logs'}).click();
   await expect(page.locator('#logs')).toHaveText('Native runtime fixture');
 });
 
 test('responsive layout and theme remain usable',async({page})=>{
   await mockApi(page);await page.setViewportSize({width:390,height:844});await page.goto('/');
-  await expect(page.getByRole('heading',{name:'Video Studio',exact:true})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Create a video',exact:true})).toBeVisible();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await page.getByRole('button',{name:'Switch to light theme'}).click();
   await expect(page.locator('html')).toHaveAttribute('data-theme','light');
   await page.getByRole('radio',{name:'Image to video'}).check();
   await expect(page.locator('#image-section')).toBeVisible();
-  await page.getByRole('button',{name:'Memory settings'}).click();
+  await page.getByRole('button',{name:'Runtime settings'}).click();
   await expect(page.getByRole('dialog')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).not.toBeVisible();
@@ -75,6 +80,9 @@ test('responsive layout and theme remain usable',async({page})=>{
 test('forced low-memory startup requires explicit confirmation',async({page})=>{
   const calls=await mockApi(page);
   await page.goto('/');
+  await page.getByRole('button',{name:'Runtime settings'}).click();
+  await expect(page.getByRole('button',{name:'Start anyway'})).not.toBeVisible();
+  await page.getByText('Start despite low memory',{exact:true}).click();
   const force=page.getByRole('button',{name:'Start anyway'});
   await expect(force).toBeEnabled();
   page.once('dialog',d=>d.dismiss());
@@ -82,16 +90,19 @@ test('forced low-memory startup requires explicit confirmation',async({page})=>{
   expect(calls).toHaveLength(0);
   page.once('dialog',d=>d.accept());
   await force.click();
-  await expect(page.locator('#runtime-summary')).toContainText('Forced startup');
+  await expect(page.locator('#runtime-summary')).toContainText('Forced streaming');
   expect(calls.at(-1)).toMatchObject({profile:'low-memory',budget_gib:null,prefetch:false,force_low_memory:true});
 });
 
 
 test('forced startup honors an explicit workspace budget',async({page})=>{
   const calls=await mockApi(page);await page.goto('/');
-  await page.getByRole('button',{name:'Memory settings'}).click();
+  await page.getByRole('button',{name:'Runtime settings'}).click();
+  await page.getByText('Advanced memory controls',{exact:true}).click();
   await page.getByLabel('Backend budget (GiB)').fill('12');
   await page.getByRole('button',{name:'Done'}).click();
+  await page.getByRole('button',{name:'Runtime settings'}).click();
+  await page.getByText('Start despite low memory',{exact:true}).click();
   page.once('dialog',d=>d.accept());
   await page.getByRole('button',{name:'Start anyway'}).click();
   await expect(page.locator('#runtime-summary')).toContainText('12 GiB');
@@ -105,6 +116,8 @@ test('Performance Lab submits a fixed reference and sequential matrix',async({pa
   await expect(page.getByRole('button',{name:'Start runtime'})).toBeEnabled();
   await page.getByRole('button',{name:'Performance Lab',exact:true}).click();
   await expect(page.locator('#lab-source')).toHaveValue('a'.repeat(32));
+  await expect(page.getByLabel('Trial budget').first()).not.toBeVisible();
+  await page.getByText('Review or customize trials',{exact:true}).click();
   await expect(page.getByLabel('Trial budget')).toHaveCount(4);
   await page.getByRole('button',{name:'Run benchmark'}).click();
   await expect(page.locator('#lab-status')).toContainText('pending');
@@ -112,4 +125,19 @@ test('Performance Lab submits a fixed reference and sequential matrix',async({pa
   expect(calls.at(-1).cases.map(c=>c.budget_gib)).toEqual([8,12,16,22]);
   await page.getByRole('button',{name:'Cancel suite'}).click();
   await expect(page.locator('#lab-status')).toContainText('cancelled');
+});
+
+
+test('Library is a separate workspace and filters historical prompts',async({page})=>{
+  await mockApi(page,true);await page.goto('/');
+  await expect(page.locator('#library')).not.toBeVisible();
+  await page.getByRole('button',{name:/Library/}).click();
+  await expect(page.getByRole('heading',{name:'Your video library'})).toBeVisible();
+  await expect(page.locator('#composer')).not.toBeVisible();
+  await expect(page.locator('.job-row')).toHaveCount(1);
+  await page.getByLabel('Search generations').fill('no match');
+  await expect(page.locator('.job-row')).toHaveCount(0);
+  await page.getByRole('button',{name:'Create',exact:true}).click();
+  await expect(page.locator('#composer')).toBeVisible();
+  await expect(page.locator('#advanced')).not.toHaveAttribute('open','');
 });

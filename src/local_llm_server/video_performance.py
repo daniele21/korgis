@@ -17,6 +17,17 @@ from .resources_macos import _parse_page_size, _parse_vm_stat_counters, read_pro
 
 MAX_LOG_BYTES = 16 * 1024 * 1024
 MAX_SAMPLES = 2048
+LIVE_READ_BYTES = 256 * 1024
+LIVE_PHASE_MARKERS = (
+    ("get_learned_condition completed", "diffusion"),
+    ("ltxav build", "diffusion"),
+    ("ltx_audio_vae build", "audio_vae"),
+    ("decoding audio latent completed", "video_vae"),
+    ("ltx_video_vae build", "video_vae"),
+    ("decode_first_stage completed", "saving"),
+    ("generate_video completed in", "saving"),
+)
+LIVE_PHASE_ORDER = ("text_encoding", "diffusion", "audio_vae", "video_vae", "saving")
 PHASES = {
     "get_learned_condition completed": "text_encoding",
     "sampling completed": "diffusion",
@@ -119,7 +130,41 @@ def begin_capture(log_path: Path) -> dict | None:
     except OSError:
         return None
     return {"device": info.st_dev, "inode": info.st_ino, "offset": info.st_size,
-            "started_monotonic": time.monotonic(), "samples": []}
+            "started_monotonic": time.monotonic(), "samples": [],
+            "live_offset": info.st_size, "live_fragment": b"", "live_phase": None}
+
+
+def update_live_phase(capture: dict, log_path: Path) -> dict | None:
+    """Incrementally read the exclusively attributed slice; no total ETA."""
+    import os
+
+    try:
+        with log_path.open("rb") as stream:
+            info = os.fstat(stream.fileno())
+            if ((info.st_dev, info.st_ino) != (capture["device"], capture["inode"])
+                    or info.st_size < capture["live_offset"]):
+                return None
+            stream.seek(capture["live_offset"])
+            chunk = stream.read(LIVE_READ_BYTES)
+            capture["live_offset"] = stream.tell()
+    except OSError:
+        return None
+    joined = capture["live_fragment"] + chunk
+    lines = joined.split(b"\n")
+    capture["live_fragment"] = lines.pop()[-8192:]
+    phase = capture.get("live_phase")
+    for raw in lines:
+        line = raw.decode("utf-8", errors="replace")
+        candidate = None
+        if "get_learned_condition" in line and "completed" not in line:
+            candidate = "text_encoding"
+        for marker, value in LIVE_PHASE_MARKERS:
+            if marker in line:
+                candidate = value
+        if candidate is not None and (phase is None or LIVE_PHASE_ORDER.index(candidate) >= LIVE_PHASE_ORDER.index(phase)):
+            phase = candidate
+    capture["live_phase"] = phase
+    return {"phase": phase, "source": "exclusive_native_log"} if phase is not None else None
 
 
 def sample_capture(capture: dict, pid: int | None) -> None:

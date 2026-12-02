@@ -140,7 +140,7 @@ server.listen(port,host,()=>{
   track(prepare,()=>{
     const executable=interpreter.trim();
     if(!path.isAbsolute(executable)||!existsSync(executable)){console.error('uv did not return a valid Python interpreter.');stop(1);return;}
-    const backend=spawn(executable,['-m','local_llm_server.video_studio_server','--port',String(backendPort),'--native-port',String(nativePort)],{cwd:root,stdio:['ignore','inherit','inherit'],env:process.env,detached:posix});
+    const backend=spawn(executable,['-m','local_llm_server.video_studio_server','--port',String(backendPort),'--native-port',String(nativePort)],{cwd:root,stdio:['ignore','inherit','inherit'],env:{...process.env,KORGIS_VIDEO_UI_PORT:String(port)},detached:posix});
     track(backend);
   });
 });

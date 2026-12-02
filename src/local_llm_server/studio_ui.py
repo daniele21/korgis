@@ -1,10 +1,11 @@
 """Canonical refresh-stable routes for the Local LLM Studio browser surface."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 
 _STUDIO_ROUTES = (
     "/overview",
@@ -36,11 +37,17 @@ def install_studio_ui_routes(application: FastAPI) -> FastAPI:
         return application
     application.state.studio_ui_routes_installed = True
 
+    def video_index():
+        port = os.getenv("KORGIS_VIDEO_UI_PORT")
+        if os.getenv("KORGIS_VIDEO_STUDIO_MANAGED") == "1" and port and port.isdecimal() and 1 <= int(port) <= 65535:
+            return RedirectResponse(f"http://127.0.0.1:{int(port)}/", status_code=307)
+        return _studio_index()
+
     for route_path in _STUDIO_ROUTES:
         route_name = f"studio_{route_path.strip('/').replace('-', '_')}"
         application.add_api_route(
             route_path,
-            _studio_index,
+            video_index if route_path == "/video" else _studio_index,
             methods=["GET"],
             include_in_schema=False,
             name=route_name,

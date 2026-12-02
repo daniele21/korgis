@@ -45,9 +45,10 @@ function syncForm(){
 function renderRuntime(){
   const r=state.runtime,owned=!!r?.owned,enabled=!!r?.enabled,ready=!!state.caps?.ready;
   const connection=$('connection');connection.dataset.state=!state.connected?'error':ready?'ready':owned?'loading':'idle';
-  set('connection-label',!state.connected?'Backend disconnected':ready?'Runtime connected':owned?'Runtime starting':r?.status==='external'?'External runtime':'Runtime stopped');
+  set('connection-label',!state.connected?'Backend disconnected':lab.busy?'Benchmark running':r?.status==='external'?'External runtime':ready?'Runtime connected':owned?'Runtime starting':'Runtime stopped');
   const p=r?.startup_plan;
-  set('runtime-summary',p?'Q4 GGUF · Metal · '+(p.force_low_memory?'Forced startup · ':'')+p.profile+' · '+p.backend_budget_gib+' GiB':r?.error||'Q4 GGUF · Metal · '+(r?.status==='external'?'External process — stop manually':'Next startup: '+state.profile.profile+(state.profile.budget_gib?' · '+state.profile.budget_gib+' GiB':' · auto budget')));
+  const profiles={'automatic':'Automatic','performance':'Prioritize speed','low-memory':'Conserve memory'};
+  set('runtime-summary',p?(p.force_low_memory?'Forced streaming · ':profiles[p.profile]+' · ')+p.backend_budget_gib+' GiB budget · '+(p.prefetch?'prefetch on':'prefetch off'):r?.error||(r?.status==='external'?'External process — stop it before using managed mode':'Next startup: '+profiles[state.profile.profile]+(state.profile.budget_gib?' · '+state.profile.budget_gib+' GiB':' · automatic budget')));
   $('start').disabled=!state.connected||!enabled||!r?.platform_supported||owned||r?.status==='external'||active()||state.busy||lab.busy;
   $('force-start').disabled=$('start').disabled;
   $('start').hidden=owned||lab.busy;$('stop').hidden=!owned||lab.busy;
@@ -56,7 +57,7 @@ function renderRuntime(){
   $('runtime-settings').disabled=false;
   $('stop').disabled=!state.connected||!owned||active()||state.busy||lab.busy;
   $('recover').hidden=!enabled||owned||r?.status==='external'||!active();
-  $('recover').disabled=state.busy||!state.connected;
+  $('recover').disabled=state.busy||!state.connected||lab.busy;
   $('preview').disabled=!state.caps?.preview_modes?.includes('proj');if($('preview').disabled)$('preview').checked=false;
   set('placement-note',p?(p.force_low_memory?'Forced startup · normal memory gate bypassed. ':'')+'Startup plan · not measured residency':'No owned runtime plan.');
   const values=p?.placement||{};
@@ -88,14 +89,14 @@ function renderSelection(){
   set('selected-title',j?j.request.prompt:'No generation selected');$('selected-title').title=j?.request.prompt||'';
   set('job-status',j?statusLabel(j):'Idle');$('job-status').dataset.state=j?.status||'idle';
   set('elapsed',j?.started?elapsed((j.completed||Date.now())-j.started):'—');
-  set('sampling',pv?.total_steps?pv.step+'/'+pv.total_steps:'—');
+  set('sampling',pv?.total_steps?pv.step+'/'+pv.total_steps:j?.status==='generating'?'Not reported':'—');
   set('job-output',j?.result?j.result.frame_count+' frames':j?j.request.video_frames+' frames':'—');
   $('progress').hidden=!(j?.status==='generating'&&pv?.total_steps);if(pv?.total_steps)$('progress').value=100*pv.step/pv.total_steps;
   set('job-note',j?.status==='queued'?'Waiting in the native queue.':j?.status==='generating'?'Native job active. Sampling progress does not include VAE decoding.':j?.result?'Saved locally · '+j.result.fps+' fps':'');
   set('job-error',j?.error?(typeof j.error==='string'?j.error:j.error.message||JSON.stringify(j.error)):'');
   $('reuse').disabled=!j;$('reuse').hidden=!j||!terminal.has(j.status);$('cancel').hidden=!j||terminal.has(j.status);$('cancel').disabled=!state.connected||!j||terminal.has(j.status)||j.cancel_requested||state.busy||lab.busy;
   renderLive(j);$('download').hidden=j?.status!=='completed';
-  const stage=$('stage'),key=j?j.id+':'+j.status:'empty';
+  const stage=$('stage'),key=j?j.id+':'+j.status:'empty';stage.dataset.state=j?.status||'empty';
   if(stage.dataset.key!==key){
     stage.dataset.key=key;
     if(j?.status==='completed'){const v=document.createElement('video');v.src=API+'/jobs/'+j.id+'/content';v.controls=true;v.playsInline=true;v.preload='metadata';stage.replaceChildren(v);}
@@ -109,7 +110,7 @@ function renderSelection(){
 function renderLive(j){
   const live=j?.status==='generating'||j?.status==='queued';$('live-progress').hidden=!live;if(!live)return;
   const map={text_encoding:['Understanding the prompt','The text encoder prepares conditioning for the video.'],diffusion:['Generating motion','The diffusion model iteratively refines video and audio latents.'],audio_vae:['Decoding audio','The audio decoder reconstructs the sound waveform.'],video_vae:['Decoding video','The VAE converts latents to frames. This can take longer than sampling.'],saving:['Saving result','The native generation finished; waiting for the saved artifact.']};
-  const phase=j.live_phase?.phase,info=map[phase];
+  const phase=j.status==='generating'?j.live_phase?.phase:null,info=map[phase];
   set('live-phase',j.status==='queued'?'Waiting in queue':info?.[0]||'Generating · phase not reported');set('phase-description',j.status==='queued'?'The previous job must finish first.':info?.[1]||'The runtime is active. Detailed phase tracking requires an exclusively attributed native log.');set('phase-source',info?'Observed native log event':'No phase estimate');
   const group=['audio_vae','video_vae'].includes(phase)?'decode':phase,order=['text_encoding','diffusion','decode','saving'],index=order.indexOf(group);
   for(const node of $('phase-steps').children){const i=order.indexOf(node.dataset.phase);node.dataset.state=index<0?'unknown':i===index?'current':i<index?'passed':'pending';if(i===index)node.setAttribute('aria-current','step');else node.removeAttribute('aria-current');}
