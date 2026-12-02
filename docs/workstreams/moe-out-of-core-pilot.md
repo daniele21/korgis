@@ -1,6 +1,7 @@
 # MoE out-of-core pilot
 
 Status: active
+Last reviewed: 2026-12-02
 Owner: Korgis runtime admission and llama-server adapter
 Read when: preparing experimental MoE SSD streaming or a calibrated memory envelope
 
@@ -39,9 +40,22 @@ limit refusal, privacy and non-authorization. Existing ordinary admission
 and default mode remain unchanged.
 
 MOE-2: identify a reviewed source build supporting the exact streaming flags;
-verify GGUF identity and choose a fitting single-file MoE (OLMoE Q4_K_M is a
-candidate, not a selected or verified artifact). No upstream checkout/build
+select the initial fitting-model candidate below; verify local artifact and
+binary digests before running. Neither artifact has been acquired on the Mac. No upstream checkout/build
 or unreviewed code execution on the shared Mac through the main-only route.
+
+## First pilot candidate (public identity, not local verification)
+
+- Backend candidate: [llama.cpp PR #25294](https://github.com/ggml-org/llama.cpp/pull/25294),
+  head `1248fd8fa8cfebaece5ea992e4d951c1e18bb9d5`, fork
+  `freedomljc/llama.cpp`. Review source and attest the actual build digest;
+  do not execute an unreviewed fork on the shared runner.
+- Model: official Ai2 [OLMoE-1B-7B-0924-Instruct GGUF](https://huggingface.co/allenai/OLMoE-1B-7B-0924-Instruct-GGUF),
+  Apache-2.0, revision `02ab6ea6894a8418eb14f6d8ee1bfb08bd298080`,
+  file `olmoe-1b-7b-0924-instruct-q4_k_m.gguf` (~4.21 GB).
+  Published SHA-256 `8c310f1435a1222338fd2d3d974975be9cd908180b644bab0c2a94da1ac32f3f`.
+  This is the chosen candidate for the pilot, not proof of local availability,
+  exact upstream test-artifact parity or Mac fit.
 
 ## Integration and release
 
