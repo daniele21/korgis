@@ -10,7 +10,7 @@ async function mockApi(page,reference=false){
     let data;
     if(p.endsWith('/runtime/start')){
       const payload=route.request().postDataJSON();calls.push(payload);
-      runtime={...runtime,owned:true,status:'listening',startup_plan:{profile:payload.profile,backend_budget_gib:payload.force_low_memory?(payload.budget_gib??8):22,force_low_memory:!!payload.force_low_memory,prefetch:payload.prefetch,placement:{diffusion:'auto',te:'auto',vae:'auto'}}};data=runtime;
+      runtime={...runtime,owned:true,status:'listening',startup_plan:{profile:payload.profile,backend_budget_gib:payload.force_low_memory?(payload.budget_gib??8):22,force_low_memory:!!payload.force_low_memory,prefetch:payload.prefetch,extended_flash_attention:!!payload.extended_flash_attention,vae_direct_convolution:!!payload.vae_direct_convolution,placement:{diffusion:'auto',te:'auto',vae:'auto'}}};data=runtime;
     }else if(p.endsWith('/benchmarks')&&m==='POST'){
       const payload=route.request().postDataJSON();calls.push(payload);
       const suite={id:'b'.repeat(32),created:Date.now(),source_job_id:payload.source_job_id,status:'pending',cases:payload.cases.map(config=>({config,status:'pending',job_id:null}))};suites=[suite];data=suite;
@@ -140,4 +140,23 @@ test('Library is a separate workspace and filters historical prompts',async({pag
   await page.getByRole('button',{name:'Create',exact:true}).click();
   await expect(page.locator('#composer')).toBeVisible();
   await expect(page.getByLabel('Decoder profile')).not.toBeVisible();
+});
+
+
+test('forced streaming preserves explicitly requested kernel settings',async({page})=>{
+  const calls=await mockApi(page);
+  await page.goto('/');
+  await expect(page.getByRole('button',{name:'Start runtime'})).toBeEnabled();
+  await page.getByRole('button',{name:'Runtime settings'}).click();
+  await page.getByText('Advanced memory controls',{exact:true}).click();
+  await page.getByLabel('Backend budget (GiB)').fill('22');
+  await page.getByText('Experimental Metal kernels',{exact:true}).click();
+  await page.getByLabel('Direct VAE convolution',{exact:true}).check();
+  await page.getByText('Start despite low memory',{exact:true}).click();
+  let confirmation='';
+  page.once('dialog',async dialog=>{confirmation=dialog.message();await dialog.accept();});
+  await page.getByRole('button',{name:'Start anyway'}).click();
+  await expect(page.locator('#runtime-summary')).toContainText('direct VAE requested');
+  expect(confirmation).toContain('direct VAE convolution ON');
+  expect(calls.at(-1)).toMatchObject({profile:'low-memory',budget_gib:22,prefetch:false,force_low_memory:true,extended_flash_attention:false,vae_direct_convolution:true});
 });

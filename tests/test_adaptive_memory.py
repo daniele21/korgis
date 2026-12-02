@@ -113,3 +113,13 @@ def test_metal_kernel_options_are_independent_and_recorded():
     assert "auto,diffusion=on" in flash.arguments()
     assert "--conv-direct" not in flash.arguments()
     assert flash.public()["extended_flash_attention"] is True
+
+
+def test_forced_streaming_preserves_kernel_options():
+    plan = plan_memory(snapshot(32, 13), "performance", 22, True,
+                       force_low_memory=True, vae_direct_convolution=True)
+    assert plan.profile == "low-memory"
+    assert plan.prefetch is False
+    assert "diffusion=disk,te=disk,vae=cpu" in plan.arguments()
+    assert "auto,vae=on" in plan.arguments()
+    assert plan.public()["vae_direct_convolution"] is True
