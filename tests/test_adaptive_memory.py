@@ -58,3 +58,8 @@ def test_per_job_tiling():
     custom = native_payload(VideoRequest(prompt="cat", tile_size=512, tile_overlap=.25))
     assert custom["vae_tiling_params"]["tile_size_w"] == 512
     assert custom["vae_tiling_params"]["target_overlap"] == .25
+
+
+def test_automatic_low_memory_error_is_actionable():
+    with pytest.raises(ValueError, match=r"6\.0 GiB available.*requires at least 8 GiB"):
+        plan_memory(snapshot(32, 6))

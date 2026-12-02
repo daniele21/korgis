@@ -104,7 +104,7 @@ async function refresh(){
     const available=typeof a?.value==='number'?a.value:null,total=typeof t?.value==='number'?t.value:null;
     set('memory',available==null?'—':(available/2**30).toFixed(1)+' GiB');set('total-memory',total==null?'':'/ '+(total/2**30).toFixed(0)+' GiB');
     $('memory-meter').hidden=available==null||!total;if(available!=null&&total)$('memory-meter').value=Math.min(1,available/total);
-    set('memory-source',available==null?'Unavailable':(a.source||'Observed')+' · system-wide, not job-attributed');
+    set('memory-source',available==null?'Unavailable':'Host available-memory estimate · system-wide, not job-attributed'+(available<8*2**30?' · below the default 8 GiB startup minimum':'') );
     set('thermal',s.thermal_pressure?.value??'Unavailable');
   }catch{set('memory-source','System observation unavailable');}
   finally{state.polling=false;}

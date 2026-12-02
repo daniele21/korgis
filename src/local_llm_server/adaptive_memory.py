@@ -75,6 +75,13 @@ def plan_memory(
     if budget_gib is None:
         if ceiling is None:
             raise ValueError("Memory observation unavailable; specify an explicit budget.")
+        if ceiling < 4:
+            observed = f"{available_gib:.1f} GiB available (host estimate)" if available_gib is not None else f"{total_gib:.1f} GiB physical memory"
+            raise ValueError(
+                f"Insufficient memory for automatic startup: {observed}; "
+                f"{headroom_gib} GiB headroom + 4 GiB minimum backend budget requires at least "
+                f"{headroom_gib + 4} GiB. Unload other models or close memory-heavy apps, then retry."
+            )
         budget_gib = min(22, ceiling)
     if not 4 <= budget_gib <= 256:
         raise ValueError("Backend budget must be 4–256 GiB; close competing workloads if memory is low.")

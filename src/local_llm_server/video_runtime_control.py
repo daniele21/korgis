@@ -65,7 +65,12 @@ class VideoRuntimeControl:
             raise ValueError("Stop the existing video runtime first; external processes are never terminated by Korgis.")
         plan = plan_memory(_observer_for_platform().snapshot(), profile, budget_gib, prefetch)
         if plan.available_gib is None or plan.budget_gib > int(plan.available_gib) - plan.headroom_gib:
-            raise ValueError("Insufficient observed memory headroom. Unload other models or lower the budget.")
+            observed = "unavailable" if plan.available_gib is None else f"{plan.available_gib:.1f} GiB (host estimate)"
+            raise ValueError(
+                f"Available memory: {observed}. Requested backend budget {plan.budget_gib} GiB "
+                f"plus {plan.headroom_gib} GiB headroom requires {plan.budget_gib + plan.headroom_gib} GiB. "
+                "Unload other models or lower the budget, then retry."
+            )
         binary = resolve_sd_server_binary({})
         model_dir = Path(os.getenv("KORGIS_VIDEO_MODEL_DIR", DEFAULT_ROOT)).expanduser()
         command = launch_command(binary, model_dir, self.port, plan)
