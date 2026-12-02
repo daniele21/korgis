@@ -12,7 +12,9 @@ import json
 import os
 import re
 import threading
+import tempfile
 import time
+import zipfile
 import uuid
 from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
@@ -23,6 +25,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 from fastapi import FastAPI, HTTPException, Request as APIRequest
 from fastapi.responses import FileResponse, JSONResponse
+from starlette.background import BackgroundTask
 from pydantic import BaseModel, Field
 
 from .adaptive_memory import MemoryProfile, plan_memory
@@ -542,5 +545,29 @@ def install_video_studio_api(application: FastAPI) -> FastAPI:
             if not path.is_file():
                 raise HTTPException(404, "No attributed native log for this job.")
             return FileResponse(path, media_type="text/plain", filename=job_id + ".log")
+
+    @application.get("/api/v1/video-studio/jobs/{job_id}/export", tags=["Video Studio"])
+    def export_job(job_id: str, request: APIRequest):
+        require_loopback(request)
+        with store.lock:
+            job = store.get(job_id)
+            if job["status"] not in TERMINAL:
+                raise HTTPException(409, "Wait until the job finishes before exporting.")
+            folder = store.path(job_id)
+            fd, name = tempfile.mkstemp(prefix="korgis-video-", suffix=".zip")
+            os.close(fd)
+            output = Path(name)
+            try:
+                with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                    for member in ("job.json", "runtime.log"):
+                        if (folder / member).is_file():
+                            archive.write(folder / member, member)
+                    if (folder / "video.webm").is_file():
+                        archive.write(folder / "video.webm", "video.webm", compress_type=zipfile.ZIP_STORED)
+            except Exception:
+                output.unlink(missing_ok=True)
+                raise
+            return FileResponse(output, media_type="application/zip", filename=f"ltx-benchmark-{job_id}.zip",
+                                background=BackgroundTask(output.unlink, missing_ok=True))
 
     return application

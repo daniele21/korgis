@@ -33,10 +33,12 @@ def parse_native_log(log: str) -> dict:
     loading = {}
     phase = "text_encoding"
     generations = 0
+    starts = 0
     for line in log.splitlines():
         if "generate_video completed in" in line:
             generations += 1
-        if "generate_video " in line and "completed" not in line:
+        if re.search(r"generate_video \d+x\d+x\d+", line):
+            starts += 1
             phase = "diffusion"
         elif "ltx_audio_vae build" in line:
             phase = "audio_vae"
@@ -57,8 +59,8 @@ def parse_native_log(log: str) -> dict:
     for bucket in loading.values():
         for key in ("loading_seconds", "read_seconds"):
             bucket[key] = round(bucket[key], 3)
-    if generations > 1:
-        return {"status": "ambiguous", "reason": "Multiple completed generations in the log slice."}
+    if generations > 1 or starts > 1:
+        return {"status": "ambiguous", "reason": "Multiple generations in the log slice."}
     return {"status": "complete" if generations == 1 else "partial",
             "phase_seconds": phases, "tensor_loading": loading,
             "timing_source": "native_log", "loading_scope": "cumulative_native_operations_not_physical_ssd_io"}
@@ -184,3 +186,73 @@ def finish_capture(capture: dict, log_path: Path, folder: Path) -> dict:
                                   and all(a <= b for a, b in zip(values, values[1:])) else None)
     report["swap_scope"] = "system_wide_vm_stat_counters_over_sample_window_not_physical_ssd_total"
     return report
+
+
+def import_historical_log(root: Path, job_id: str, log_path: Path) -> dict:
+    """Explicit attribution by the operator; dimensions and duration cross-checks."""
+    import json
+    from datetime import datetime, timezone
+
+    if not re.fullmatch(r"[a-f0-9]{32}", job_id):
+        raise ValueError("Invalid job ID.")
+    folder = root / job_id
+    job_path = folder / "job.json"
+    job = json.loads(job_path.read_text(encoding="utf-8"))
+    if job["id"] != job_id or job["status"] != "completed" or not (folder / "video.webm").is_file():
+        raise ValueError("Select an existing completed job with a saved video.")
+    if job.get("performance", {}).get("status") == "complete":
+        raise ValueError("Job already has a complete performance report.")
+    with log_path.open("rb") as stream:
+        raw = stream.read(MAX_LOG_BYTES + 1)
+    if len(raw) > MAX_LOG_BYTES:
+        raise ValueError("Log exceeds import limit.")
+    log = raw.decode("utf-8", errors="replace")
+    report = parse_native_log(log)
+    if report["status"] != "complete":
+        raise ValueError("Log must contain exactly one completed generation.")
+    matches = re.findall(r"generate_video (\d+)x(\d+)x(\d+)", log)
+    expected = tuple(str(job["request"][key]) for key in ("width", "height", "video_frames"))
+    if matches != [expected]:
+        raise ValueError("Log resolution/frame count does not match the job.")
+    started, completed = job.get("started"), job.get("completed")
+    total = report["phase_seconds"]["total"]
+    if not isinstance(started, (int, float)) or not isinstance(completed, (int, float)):
+        raise ValueError("Job lacks native start/end timestamps.")
+    wall = (completed - started) / 1000
+    if wall <= 0 or abs(total - wall) > max(5, wall * .05):
+        raise ValueError("Native log duration does not match the job timestamps.")
+    report.update(timing_source="operator_imported_native_log", samples=[], sample_count=0,
+                  resource_scope="historical_telemetry_not_recorded",
+                  imported_at=datetime.now(timezone.utc).isoformat(),
+                  attribution="operator_confirmed_dimensions_and_duration_cross_checked_not_proof_of_identity")
+    log_output = folder / "runtime.log"
+    log_output.write_bytes(raw)
+    log_output.chmod(0o600)
+    job["performance"] = report
+    tmp = job_path.with_suffix(".import.tmp")
+    tmp.write_text(json.dumps(job), encoding="utf-8")
+    tmp.chmod(0o600)
+    tmp.replace(job_path)
+    return report
+
+
+def main():
+    import argparse
+    import json
+    import os
+
+    parser = argparse.ArgumentParser(description="Import an explicitly matched historical video job log. Stop Studio first.")
+    parser.add_argument("--import-job", required=True)
+    parser.add_argument("--log", required=True, type=Path)
+    parser.add_argument("--root", type=Path,
+                        default=Path(os.getenv("KORGIS_VIDEO_STUDIO_DIR", "~/.local-llm/video-studio")))
+    args = parser.parse_args()
+    try:
+        report = import_historical_log(args.root.expanduser(), args.import_job, args.log.expanduser())
+    except (OSError, ValueError, KeyError) as exc:
+        parser.error(str(exc))
+    print(json.dumps(report, indent=2))
+
+
+if __name__ == "__main__":
+    main()

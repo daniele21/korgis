@@ -65,3 +65,24 @@ def test_gpu_and_swap_parsers_preserve_unavailable():
     assert parse_swap_counters("page size of 16384 bytes\nSwapins: 0.\n") == {
         "swapin_bytes": 0, "swapout_bytes": None,
     }
+
+
+def test_import_matches_historical_dimensions_and_duration(tmp_path):
+    import json
+
+    from local_llm_server.video_performance import import_historical_log
+
+    job_id = "a" * 32
+    folder = tmp_path / job_id
+    folder.mkdir()
+    job = {"id": job_id, "status": "completed", "started": 1000, "completed": 11000,
+           "request": {"width": 512, "height": 288, "video_frames": 33}}
+    (folder / "job.json").write_text(json.dumps(job))
+    (folder / "video.webm").write_bytes(b"fixture")
+    log = tmp_path / "source.log"
+    log.write_text("generate_video 512x288x33\nsampling completed, taking 5s\ngenerate_video completed in 10s\n")
+    result = import_historical_log(tmp_path, job_id, log)
+    assert result["phase_seconds"]["total"] == 10
+    assert result["sample_count"] == 0
+    assert result["timing_source"] == "operator_imported_native_log"
+    assert json.loads((folder / "job.json").read_text())["performance"]["phase_seconds"]["diffusion"] == 5

@@ -11,6 +11,8 @@ function link(text,url){const a=el('a',text,'text-btn');a.href=url;a.download=''
 function timeOf(j){return j?.performance?.phase_seconds?.total;}
 export function renderPhaseReport(job){
   const report=job?.performance,phases=report?.phase_seconds;
+  $('export-job').hidden=!job||!['completed','failed','cancelled','lost'].includes(job.status);
+  if(job)$('export-job').href=API+'/jobs/'+job.id+'/export';
   $('phase-report').hidden=!report;
   if(!report)return;
   $('job-report').href=API+'/jobs/'+job.id+'/report';
@@ -79,7 +81,7 @@ export function createLab({state,api,active,selected,refresh,selectJob}){
       const title=cfg.label+' · '+cfg.budget_gib+' GiB · '+cfg.profile+' · '+decoder+(cfg.prefetch?' · prefetch':'');
       for(const value of [title,c.status,seconds(ph.total),seconds(ph.text_encoding),seconds(ph.diffusion),seconds(ph.video_vae),load??'—',gib(j?.performance?.min_available_memory_bytes),j?.performance?.sample_mean_gpu_utilization_pct==null?'—':j.performance.sample_mean_gpu_utilization_pct.toFixed(1)+'%',gib(j?.performance?.swapout_bytes_delta)])row.append(el('td',value));
       const actions=el('td');const links=el('div',null,'lab-links');
-      if(j){const view=el('button','View','text-btn');view.onclick=()=>{selectJob(j.id);$('lab-dialog').close();};links.append(view,link('JSON',API+'/jobs/'+j.id+'/report'));if(j.performance?.phase_seconds)links.append(link('Log',API+'/jobs/'+j.id+'/log'));}
+      if(j){const view=el('button','View','text-btn');view.onclick=()=>{selectJob(j.id);$('lab-dialog').close();};links.append(view,link('JSON',API+'/jobs/'+j.id+'/report'));if(['completed','failed','cancelled','lost'].includes(j.status))links.append(link('ZIP',API+'/jobs/'+j.id+'/export'));if(j.performance?.phase_seconds)links.append(link('Log',API+'/jobs/'+j.id+'/log'));}
       actions.append(links);row.append(actions);tbody.append(row);
     }
   }
