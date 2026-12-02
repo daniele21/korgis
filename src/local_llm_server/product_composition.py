@@ -18,6 +18,7 @@ from .residency_api import install_residency_api
 from .scheduler_policy import RequestSchedulerSettings
 from .streaming_metrics import install_streaming_metrics
 from .studio_ui import install_studio_ui_routes
+from .video_studio_api import install_video_studio_api
 
 
 def install_product_http_stack(
@@ -52,6 +53,7 @@ def install_product_http_stack(
     install_studio_ui_routes(application)
     install_product_api(application, evaluation_root=evaluation_root)
     install_image_generation_api(application)
+    install_video_studio_api(application)
     install_identity_api(application)
     install_residency_api(application)
     install_policy_evidence_api(application)

@@ -11,6 +11,7 @@ _STUDIO_ROUTES = (
     "/models",
     "/endpoints",
     "/playground",
+    "/video",
     "/evaluations",
     "/system",
     "/settings",

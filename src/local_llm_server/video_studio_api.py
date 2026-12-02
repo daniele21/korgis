@@ -1,0 +1,274 @@
+"""Opt-in local LTX Video Studio adapter for an independently started sd-server.
+
+Native execution/queue ownership stays with sd-server. Korgis records job
+configuration and copies completed artifacts on observation. No arbitrary URLs,
+paths or native commands are accepted from the browser.
+"""
+from __future__ import annotations
+
+import base64
+import binascii
+import json
+import os
+import re
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Literal
+from urllib.error import HTTPError, URLError
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+MODEL = "ltx-2.5-distilled-gguf-q4"
+SIGMAS = [1, .99375, .9875, .98125, .975, .909375, .725, .421875, 0]
+TERMINAL = {"completed", "failed", "cancelled", "lost"}
+MAX_RESPONSE = 96 * 1024 * 1024
+NATIVE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+LOCAL_ID = re.compile(r"[a-f0-9]{32}")
+
+
+class VideoRequest(BaseModel):
+    prompt: str = Field(min_length=1, max_length=4000)
+    width: int = Field(default=512, ge=256, le=768, multiple_of=32)
+    height: int = Field(default=288, ge=256, le=768, multiple_of=32)
+    video_frames: int = Field(default=33, ge=9, le=121)
+    fps: Literal[24, 30] = 24
+    seed: int = Field(default=42, ge=-1, le=2147483647)
+    init_image: str | None = Field(default=None, max_length=12_000_000)
+    preview: bool = False
+
+
+def native_payload(req: VideoRequest) -> dict:
+    if not req.prompt.strip():
+        raise ValueError("Prompt must not be blank.")
+    if (req.video_frames - 1) % 8:
+        raise ValueError("LTX frame count must be 8n + 1.")
+    if req.width * req.height * req.video_frames > 512 * 320 * 121:
+        raise ValueError("Requested pixel-frame budget exceeds the initial safety limit.")
+    if req.init_image:
+        prefix, sep, body = req.init_image.partition(",")
+        if not sep or prefix not in {"data:image/png;base64", "data:image/jpeg;base64", "data:image/webp;base64"}:
+            raise ValueError("Starting image must be PNG, JPEG or WebP.")
+        try:
+            base64.b64decode(body, validate=True)
+        except (ValueError, binascii.Error) as exc:
+            raise ValueError("Invalid starting image.") from exc
+    return {
+        "prompt": req.prompt.strip(), "width": req.width, "height": req.height,
+        "video_frames": req.video_frames, "fps": req.fps, "seed": req.seed,
+        "init_image": req.init_image,
+        "sample_params": {
+            "sample_method": "euler", "sample_steps": 8, "custom_sigmas": SIGMAS,
+            "guidance": {"txt_cfg": 1.0, "img_cfg": 1.0},
+        },
+        "vae_tiling_params": {"enabled": True, "temporal_tiling": True},
+        "preview": "proj" if req.preview else "none", "preview_interval": 2,
+        "output_format": "webm",
+    }
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+class NativeVideo:
+    def __init__(self, port: int):
+        if not 1 <= port <= 65535:
+            raise ValueError("Invalid native video port")
+        self.base = f"http://127.0.0.1:{port}"
+        self.opener = build_opener(ProxyHandler({}), NoRedirect())
+
+    def call(self, path: str, payload: dict | None = None) -> dict:
+        data = None if payload is None else json.dumps(payload).encode()
+        request = Request(self.base + path, data=data, headers={"Content-Type": "application/json"})
+        try:
+            with self.opener.open(request, timeout=15) as response:
+                raw = response.read(MAX_RESPONSE + 1)
+            if len(raw) > MAX_RESPONSE:
+                raise HTTPException(502, "Native response exceeds local safety limit.")
+            result = json.loads(raw)
+            if not isinstance(result, dict):
+                raise ValueError("Expected object")
+            return result
+        except HTTPError as exc:
+            if exc.code in (404, 410):
+                raise HTTPException(exc.code, "Native job or endpoint unavailable.") from exc
+            raise HTTPException(502, f"Native server returned HTTP {exc.code}.") from exc
+        except (URLError, OSError, ValueError) as exc:
+            raise HTTPException(503, "Native video server unavailable or invalid response.") from exc
+
+    def capabilities(self) -> dict:
+        return self.call("/sdcpp/v1/capabilities")
+
+
+class VideoStore:
+    def __init__(self, root: Path):
+        self.root = root
+        self.lock = threading.RLock()
+
+    def path(self, job_id: str) -> Path:
+        if not LOCAL_ID.fullmatch(job_id):
+            raise HTTPException(404, "Video job not found.")
+        return self.root / job_id
+
+    def save(self, job: dict) -> None:
+        folder = self.path(job["id"])
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        tmp = folder / "job.tmp"
+        tmp.write_text(json.dumps(job), encoding="utf-8")
+        tmp.chmod(0o600)
+        tmp.replace(folder / "job.json")
+
+    def get(self, job_id: str) -> dict:
+        try:
+            return json.loads((self.path(job_id) / "job.json").read_text(encoding="utf-8"))
+        except FileNotFoundError as exc:
+            raise HTTPException(404, "Video job not found.") from exc
+
+    def list(self) -> list:
+        records = []
+        for path in self.root.glob("*/job.json"):
+            try:
+                records.append(json.loads(path.read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                continue
+        return sorted(records, key=lambda x: x["created"], reverse=True)
+
+
+def public_job(job: dict) -> dict:
+    result = {k: v for k, v in job.items() if k not in {"native_id", "request", "preview"}}
+    result["request"] = {k: v for k, v in job["request"].items() if k != "init_image"}
+    result["has_starting_image"] = bool(job["request"].get("init_image"))
+    if job.get("preview"):
+        result["preview"] = job["preview"]
+    return result
+
+
+def observe(store: VideoStore, native: NativeVideo, job: dict) -> dict:
+    if job["status"] in TERMINAL:
+        return job
+    try:
+        data = native.call("/sdcpp/v1/jobs/" + job["native_id"])
+    except HTTPException as exc:
+        if exc.status_code not in (404, 410):
+            raise
+        job.update(status="lost", error="Native job expired or server restarted before result was saved.")
+        store.save(job)
+        return job
+    state = data.get("status")
+    if state not in {"queued", "generating", "completed", "failed", "cancelled"}:
+        raise HTTPException(502, "Unknown native job state.")
+    for key in ("started", "completed", "queue_position", "error"):
+        if key in data:
+            job[key] = data[key]
+    job["status"] = state
+    preview = data.get("preview")
+    if isinstance(preview, dict):
+        job["preview"] = {key: preview[key] for key in ("step", "total_steps", "pass") if key in preview}
+    if state == "completed":
+        result = data.get("result") or {}
+        try:
+            if result.get("output_format") != "webm":
+                raise ValueError("Unexpected output format")
+            video = base64.b64decode(result["b64_json"], validate=True)
+            if not video.startswith(b"\x1a\x45\xdf\xa3"):
+                raise ValueError("Invalid WebM container")
+            path = store.path(job["id"]) / "video.webm"
+            tmp = path.with_suffix(".tmp")
+            tmp.write_bytes(video)
+            tmp.chmod(0o600)
+            tmp.replace(path)
+            job["result"] = {k: result.get(k) for k in ("fps", "frame_count", "mime_type")}
+        except (KeyError, ValueError, OSError) as exc:
+            job.update(status="failed", error=f"Could not save native video: {exc}")
+    store.save(job)
+    return job
+
+
+def install_video_studio_api(application: FastAPI) -> FastAPI:
+    if getattr(application.state, "video_studio_installed", False):
+        return application
+    application.state.video_studio_installed = True
+    enabled = os.getenv("KORGIS_VIDEO_STUDIO_PORT")
+    native = NativeVideo(int(enabled)) if enabled else None
+    store = VideoStore(Path(os.getenv("KORGIS_VIDEO_STUDIO_DIR", "~/.local-llm/video-studio")).expanduser())
+
+    def engine() -> NativeVideo:
+        if native is None:
+            raise HTTPException(503, "Set KORGIS_VIDEO_STUDIO_PORT=8095 and start the dedicated local LTX sd-server.")
+        return native
+
+    @application.get("/api/v1/video-studio/capabilities", tags=["Video Studio"])
+    def capabilities():
+        if native is None:
+            return {"ready": False, "reason": "Dedicated video runtime is not configured."}
+        try:
+            caps = native.capabilities()
+        except HTTPException as exc:
+            return {"ready": False, "reason": str(exc.detail)}
+        ready = "vid_gen" in caps.get("supported_modes", []) and "webm" in caps.get("output_formats_by_mode", {}).get("vid_gen", [])
+        return {"ready": ready, "model": MODEL, "mode": "external", "preview_modes": caps.get("preview_modes", []),
+                "reason": None if ready else "Native runtime does not advertise video/WebM. Load LTX-2.5."}
+
+    @application.get("/api/v1/video-studio/jobs", tags=["Video Studio"])
+    def jobs():
+        with store.lock:
+            return {"jobs": [public_job(job) for job in store.list()]}
+
+    @application.post("/api/v1/video-studio/jobs", status_code=202, tags=["Video Studio"])
+    def submit(req: VideoRequest):
+        try:
+            payload = native_payload(req)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        adapter = engine()
+        caps = adapter.capabilities()
+        if "vid_gen" not in caps.get("supported_modes", []) or "webm" not in caps.get("output_formats_by_mode", {}).get("vid_gen", []):
+            raise HTTPException(409, "Load a dedicated LTX video runtime with WebM support.")
+        if req.preview and "proj" not in caps.get("preview_modes", []):
+            raise HTTPException(422, "Native projected previews are not supported.")
+        with store.lock:
+            data = adapter.call("/sdcpp/v1/vid_gen", payload)
+            upstream = data.get("id", "")
+            if not isinstance(upstream, str) or not NATIVE_ID.fullmatch(upstream):
+                raise HTTPException(502, "Invalid native job identifier.")
+            job = {"id": uuid.uuid4().hex, "native_id": upstream, "model": MODEL,
+                   "request": req.model_dump(), "status": "queued", "created": int(time.time() * 1000),
+                   "started": None, "completed": None, "queue_position": None,
+                   "result": None, "error": None, "cancel_requested": False}
+            store.save(job)
+            return public_job(job)
+
+    @application.get("/api/v1/video-studio/jobs/{job_id}", tags=["Video Studio"])
+    def detail(job_id: str):
+        with store.lock:
+            job = store.get(job_id)
+            if job["status"] not in TERMINAL:
+                job = observe(store, engine(), job)
+            return public_job(job)
+
+    @application.post("/api/v1/video-studio/jobs/{job_id}/cancel", tags=["Video Studio"])
+    def cancel(job_id: str):
+        with store.lock:
+            job = store.get(job_id)
+            if job["status"] not in TERMINAL:
+                data = engine().call("/sdcpp/v1/jobs/" + job["native_id"] + "/cancel", {})
+                job["cancel_requested"] = bool(data.get("cancel_requested", True))
+                store.save(job)
+            return public_job(job)
+
+    @application.get("/api/v1/video-studio/jobs/{job_id}/content", tags=["Video Studio"])
+    def content(job_id: str):
+        with store.lock:
+            job = store.get(job_id)
+            path = store.path(job_id) / "video.webm"
+            if job["status"] != "completed" or not path.is_file():
+                raise HTTPException(404, "Video is not available.")
+            return FileResponse(path, media_type="video/webm")
+
+    return application
