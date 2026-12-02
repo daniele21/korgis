@@ -94,6 +94,7 @@ export function createLab({state,api,active,selected,refresh,selectJob}){
     const ready=state.connected&&data.enabled&&state.runtime?.enabled&&!state.runtime?.owned&&state.runtime?.status!=='external'&&!active();
     $('lab-run').disabled=busy||!ready||!$('lab-source').value||!valid;
     $('lab-cancel').disabled=!data.busy||saving;
+    $('lab-preset').disabled=busy;
     $('lab-add').disabled=busy||rows.length>=12;$('lab-source').disabled=busy;$('lab-force').disabled=busy;
     set('lab-ready',busy?'Suite owns the runtime.':!ready?'Stop runtime and finish/recover existing jobs first.':'Ready for sequential trials.');
   }
@@ -101,9 +102,11 @@ export function createLab({state,api,active,selected,refresh,selectJob}){
   $('close-lab').onclick=()=>$('lab-dialog').close();
   $('lab-source').onchange=render;$('lab-force').onchange=render;
   $('lab-history').onchange=()=>{selectedSuite=$('lab-history').value;results();};
-  $('lab-add').onclick=()=>addCase(12);
+  $('lab-add').onclick=()=>{ $('lab-preset').value='custom';addCase(12); };
+  function preset(){const mode=$('lab-preset').value;if(mode==='custom'){$('lab-matrix').open=true;set('lab-preset-hint','Choose any combination. Change one parameter at a time for interpretable results.');return;}cases.replaceChildren();if(mode==='budget'){for(const b of [8,12,16,22])addCase(b);set('lab-preset-hint','Tests whether a larger workspace reduces repeated loading. Four sequential generations.');}else if(mode==='decoder'){addCase(8,'safe');addCase(8,'temporal');set('lab-preset-hint','Isolates decoder tiling at 8 GiB. Adjust both budgets together if needed.');}else{addCase(8,'safe','low-memory',false);addCase(8,'safe','low-memory',true);set('lab-preset-hint','Tests whether prefetch improves speed at 8 GiB. Forced mode disables prefetch; do not combine them.');}render();}
+  $('lab-preset').onchange=preset;
   $('lab-run').onclick=async()=>{if($('lab-run').disabled)return;if($('lab-force').checked&&!confirm('Bypass available-memory admission for all selected streaming trials? Save other work.'))return;saving=true;render();set('lab-error','');try{const suite=await api('/benchmarks',{source_job_id:$('lab-source').value,cases:payload(),force_low_memory:$('lab-force').checked});data={...data,busy:true,suites:[suite,...data.suites]};selectedSuite=suite.id;}catch(e){set('lab-error',e.message);}finally{saving=false;render();refresh();}};
   $('lab-cancel').onclick=async()=>{saving=true;render();try{await api('/benchmarks/cancel',{});}catch(e){set('lab-error',e.message);}finally{saving=false;render();refresh();}};
-  addCase(8);addCase(12);addCase(16);addCase(22);
+  preset();
   return {get busy(){return data.busy||saving;},update(value){data=value;if(data.busy){const active=data.suites.find(s=>activeStates.has(s.status));if(active)selectedSuite=active.id;}},render};
 }
