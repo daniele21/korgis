@@ -27,3 +27,5 @@ The build produces dist/video-studio. No CDN, build-time downloads, or new npm
 runtime dependencies. Actual runtime validation requires Apple Silicon and the
 local LTX bundle. System memory is not job-attributed; native sampling counters
 are displayed only when available. Starting/stopping is protected by the backend.
+
+Run the isolated, mocked browser journeys with `npm run test:video:e2e` after `npx playwright install chromium`. They cover desktop workflow, the exact 512×320 / 33-frame baseline, decoder payload, stop protection, logs, theme and mobile overflow. They are also wired into CI. This is not a native GPU qualification.

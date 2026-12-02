@@ -1,0 +1,66 @@
+const {test,expect}=require('@playwright/test');
+
+async function mockApi(page){
+  const calls=[];
+  let runtime={enabled:true,owned:false,status:'stopped',platform_supported:true};
+  let jobs=[];
+  await page.route('**/api/v1/**',async route=>{
+    const url=new URL(route.request().url()),p=url.pathname,m=route.request().method();
+    let data;
+    if(p.endsWith('/runtime/start')){
+      const payload=route.request().postDataJSON();calls.push(payload);
+      runtime={...runtime,owned:true,status:'listening',startup_plan:{profile:payload.profile,backend_budget_gib:22,prefetch:payload.prefetch,placement:{diffusion:'auto',te:'auto',vae:'auto'}}};data=runtime;
+    }else if(p.endsWith('/runtime/stop')){runtime={...runtime,owned:false,status:'stopped',startup_plan:null};data=runtime;}
+    else if(p.endsWith('/runtime'))data=runtime;
+    else if(p.endsWith('/capabilities'))data={ready:runtime.owned,preview_modes:['none','proj']};
+    else if(p.endsWith('/jobs')&&m==='POST'){
+      const request=route.request().postDataJSON();calls.push(request);
+      const job={id:'a'.repeat(32),status:'queued',request,created:Date.now(),startup_plan:runtime.startup_plan};
+      jobs=[job];data=job;
+    }else if(p.endsWith('/jobs'))data={jobs};
+    else if(p.endsWith('/resources'))data={observation:{system:{available_memory_bytes:{value:22*2**30,source:'estimated'},total_memory_bytes:{value:32*2**30},thermal_pressure:{value:null}}}};
+    else if(p.endsWith('/memory-plan'))data={backend_budget_gib:22,placement:{diffusion:'auto',te:'auto',vae:'auto'},warnings:[]};
+    else if(p.endsWith('/runtime/logs'))data={text:'Native runtime fixture'};
+    else {await route.fulfill({status:404,json:{detail:'Not mocked'}});return;}
+    await route.fulfill({json:data});
+  });
+  return calls;
+}
+
+test('desktop workflow preserves exact baseline and sends selected decoder',async({page})=>{
+  const calls=await mockApi(page);
+  await page.setViewportSize({width:1440,height:1000});
+  await page.goto('/');
+  await expect(page.getByRole('heading',{name:'Video Studio',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Start runtime'})).toBeEnabled();
+  await page.getByRole('button',{name:'Memory settings'}).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.getByRole('button',{name:'Calculate plan'}).click();
+  await expect(page.locator('#plan-result')).toContainText('22 GiB');
+  await page.getByRole('button',{name:'Done'}).click();
+  await page.getByRole('button',{name:'Start runtime'}).click();
+  await expect(page.locator('#connection-label')).toHaveText('Runtime connected');
+  await page.getByLabel('Prompt').fill('A cat in a Japanese garden');
+  await page.getByLabel('Decoder profile').selectOption('temporal');
+  await expect(page.locator('#output-summary')).toHaveText('512 × 320 · 33 frames');
+  await page.getByRole('button',{name:'Generate video'}).click();
+  await expect(page.locator('#job-status')).toHaveText('Queued');
+  await expect(page.getByRole('button',{name:'Stop',exact:true})).toBeDisabled();
+  expect(calls.at(-1)).toMatchObject({width:512,height:320,video_frames:33,fps:24,seed:42,spatial_tiling:false,temporal_tiling:true});
+  await page.getByRole('button',{name:'View logs'}).click();
+  await expect(page.locator('#logs')).toHaveText('Native runtime fixture');
+});
+
+test('responsive layout and theme remain usable',async({page})=>{
+  await mockApi(page);await page.setViewportSize({width:390,height:844});await page.goto('/');
+  await expect(page.getByRole('heading',{name:'Video Studio',exact:true})).toBeVisible();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await page.getByRole('button',{name:'Switch to light theme'}).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme','light');
+  await page.getByRole('radio',{name:'Image to video'}).check();
+  await expect(page.locator('#image-section')).toBeVisible();
+  await page.getByRole('button',{name:'Memory settings'}).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).not.toBeVisible();
+});

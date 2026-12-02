@@ -2,7 +2,7 @@ import {terminal,frameCounts,validateOutput,statusLabel,elapsed,decoderName} fro
 const $=id=>document.getElementById(id);
 const set=(id,v)=>{const e=$(id);if(e.textContent!==String(v??'—'))e.textContent=String(v??'—');};
 const API='/api/v1/video-studio';
-const state={runtime:null,caps:null,jobs:[],selected:null,connected:false,busy:false,polling:false,image:null,profile:{profile:'automatic',budget_gib:null,prefetch:true}};
+const state={runtime:null,caps:null,jobs:[],selected:null,connected:false,busy:false,polling:false,revision:0,image:null,profile:{profile:'automatic',budget_gib:null,prefetch:true}};
 const request=async(path,body)=>{
   const response=await fetch(path,{cache:'no-store',...(body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}),signal:AbortSignal.timeout(25000)});
   const data=await response.json();
@@ -38,7 +38,7 @@ function renderRuntime(){
   const connection=$('connection');connection.dataset.state=!state.connected?'error':ready?'ready':owned?'loading':'idle';
   set('connection-label',!state.connected?'Backend disconnected':ready?'Runtime connected':owned?'Runtime starting':r?.status==='external'?'External runtime':'Runtime stopped');
   const p=r?.startup_plan;
-  set('runtime-summary',p?'Q4 GGUF · Metal · '+p.profile+' · '+p.backend_budget_gib+' GiB':r?.error||'Q4 GGUF · Metal · '+(r?.status==='external'?'External process — stop manually':'Choose a memory profile'));
+  set('runtime-summary',p?'Q4 GGUF · Metal · '+p.profile+' · '+p.backend_budget_gib+' GiB':r?.error||'Q4 GGUF · Metal · '+(r?.status==='external'?'External process — stop manually':'Next startup: '+state.profile.profile+(state.profile.budget_gib?' · '+state.profile.budget_gib+' GiB':' · auto budget')));
   $('start').disabled=!state.connected||!enabled||!r?.platform_supported||owned||r?.status==='external'||active()||state.busy;
   $('stop').disabled=!state.connected||!owned||active()||state.busy;
   $('recover').hidden=!enabled||owned||r?.status==='external'||!active();
@@ -89,13 +89,17 @@ function renderSelection(){
 }
 function render(){renderRuntime();renderHistory();renderSelection();syncForm();}
 async function refresh(){
-  if(state.polling||state.busy)return;state.polling=true;
+  if(state.polling||state.busy)return;state.polling=true;const revision=state.revision;
   try{
     const [runtime,caps,data]=await Promise.all([api('/runtime'),api('/capabilities'),api('/jobs')]);
-    state.runtime=runtime;state.caps=caps;state.jobs=data.jobs;state.connected=true;
-    if(!selected())state.selected=state.jobs[0]?.id||null;
-    render();
-  }catch(e){state.connected=false;set('runtime-error',e.message+' — check the npm terminal.');render();}
+    if(revision===state.revision){
+      const wasDisconnected=!state.connected;
+      state.runtime=runtime;state.caps=caps;state.jobs=data.jobs;state.connected=true;
+      if(wasDisconnected)set('runtime-error','');
+      if(!selected())state.selected=state.jobs[0]?.id||null;
+      render();
+    }
+  }catch(e){if(revision===state.revision){state.connected=false;set('runtime-error',e.message+' — check the npm terminal.');render();}}
   try{const r=await request('/api/v1/resources'),s=r.observation?.system||{},a=s.available_memory_bytes,t=s.total_memory_bytes;
     const available=typeof a?.value==='number'?a.value:null,total=typeof t?.value==='number'?t.value:null;
     set('memory',available==null?'—':(available/2**30).toFixed(1)+' GiB');set('total-memory',total==null?'':'/ '+(total/2**30).toFixed(0)+' GiB');
@@ -107,7 +111,7 @@ async function refresh(){
   if($('logs-dialog').open)refreshLogs();
 }
 async function mutate(action,errorId='runtime-error'){
-  if(state.busy)return;state.busy=true;set(errorId,'');render();
+  if(state.busy)return;state.revision++;state.busy=true;set(errorId,'');render();
   try{await action();}
   catch(e){set(errorId,e.message);}
   finally{state.busy=false;await refresh();render();}
@@ -118,7 +122,7 @@ function loadProfile(){
 }
 function readProfile(){return {profile:document.querySelector('[name=profile]:checked').value,budget_gib:$('budget').value?num('budget'):null,prefetch:$('prefetch').checked};}
 function openMemory(){loadProfile();const owned=state.runtime?.owned;for(const e of $('memory-dialog').querySelectorAll('input'))e.disabled=!!owned;$('check-plan').disabled=!!owned;set('plan-result',owned?'Stop the runtime to modify startup settings.':'');$('memory-dialog').showModal();}
-function closeMemory(){state.profile=readProfile();$('memory-dialog').close();}
+function closeMemory(){if(!$('budget').checkValidity()){$('budget').reportValidity();return;}state.profile=readProfile();$('memory-dialog').close();renderRuntime();}
 async function refreshLogs(){try{set('logs',(await api('/runtime/logs')).text||'No logs yet.');}catch(e){set('logs',e.message);}}
 function imageFile(file){
   state.image=null;$('image-preview').hidden=true;$('image-preview').removeAttribute('src');set('image-label','Choose PNG, JPEG or WebP');syncForm();
