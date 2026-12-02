@@ -1,0 +1,49 @@
+from local_llm_server.video_performance import begin_capture, finish_capture, parse_native_log
+
+
+def test_native_timings_and_loading_are_not_double_counted():
+    text = """[I] loading tensors completed, taking 1.20s (read: 0.80s, memcpy: 0.00s)
+[I] get_learned_condition completed, taking 32.45s
+[I] generate_video 512x288x33
+[I] loading tensors completed, taking 0.40s (read: 0.20s, memcpy: 0.00s)
+[I] loading tensors completed, taking 0.61s (read: 0.40s, memcpy: 0.00s)
+[I] sampling completed, taking 411.27s
+[I] generating latent video completed, taking 411.27s
+[I] ltx_audio_vae build cached graph cut plan done
+[I] ltx audio vae decode completed, taking 2.69s
+[I] decoding audio latent completed, taking 2.69s
+[I] ltx_video_vae build cached graph cut plan done
+[I] decode_first_stage completed, taking 526.74s
+[I] generate_video completed in 973.22s
+"""
+    report = parse_native_log(text)
+    assert report["status"] == "complete"
+    assert report["phase_seconds"] == {"text_encoding": 32.45, "diffusion": 411.27,
+                                       "audio_vae": 2.69, "video_vae": 526.74, "total": 973.22}
+    assert report["tensor_loading"]["diffusion"] == {"operations": 2, "loading_seconds": 1.01, "read_seconds": 0.6}
+    assert parse_native_log(text + text)["status"] == "ambiguous"
+
+
+def test_capture_slices_only_job_and_preserves_samples(tmp_path):
+    log = tmp_path / "source.log"
+    log.write_text("previous generation\n")
+    capture = begin_capture(log)
+    capture["samples"] = [{"elapsed_seconds": 1, "available_memory_bytes": 100, "native_rss_bytes": 20}]
+    with log.open("a") as stream:
+        stream.write("generate_video completed in 2.5s\n")
+    folder = tmp_path / "job"
+    folder.mkdir()
+    report = finish_capture(capture, log, folder)
+    assert report["phase_seconds"]["total"] == 2.5
+    assert report["min_available_memory_bytes"] == 100
+    assert report["max_native_rss_bytes"] == 20
+    assert report["max_swap_used_bytes"] is None
+    assert (folder / "runtime.log").read_text() == "generate_video completed in 2.5s\n"
+
+
+def test_truncated_log_is_unavailable(tmp_path):
+    log = tmp_path / "source.log"
+    log.write_text("prior generation with a long log")
+    capture = begin_capture(log)
+    log.write_text("new")
+    assert finish_capture(capture, log, tmp_path)["status"] == "unavailable"

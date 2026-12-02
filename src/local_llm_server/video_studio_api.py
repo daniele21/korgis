@@ -249,7 +249,7 @@ def install_video_studio_api(application: FastAPI) -> FastAPI:
         if capture is not None:
             process = control.process
             sample_capture(capture, process.pid if process is not None else None)
-        updated = observe(store, native, job)
+        updated = observe(store, engine(), job)
         if updated["status"] in TERMINAL and capture is not None:
             updated["performance"] = finish_capture(capture, control.log_path, store.path(job["id"]))
             captures.pop(job["id"], None)

@@ -13,8 +13,8 @@ const request=async(path,body)=>{
 const api=(p,b)=>request(API+p,b);
 const mode=()=>document.querySelector('[name=mode]:checked').value;
 const active=()=>state.jobs.some(j=>!terminal.has(j.status));
-const lab=createLab({state,api,active,selected,refresh:()=>refresh(),selectJob:id=>{state.selected=id;renderSelection();renderHistory();}});
 const selected=()=>state.jobs.find(j=>j.id===state.selected);
+const lab=createLab({state,api,active,selected,refresh:()=>refresh(),selectJob:id=>{state.selected=id;renderSelection();renderHistory();}});
 const num=id=>Number($(id).value);
 const output=()=>({width:num('width'),height:num('height'),video_frames:num('frames'),fps:num('fps')});
 function decode(){

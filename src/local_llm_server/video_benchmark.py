@@ -121,7 +121,7 @@ class BenchmarkLab:
                 state = control.snapshot()
                 if not state["owned"]:
                     raise ValueError(state.get("error") or "Owned runtime stopped during startup.")
-                if not state["status"] == "listening":
+                if state["status"] != "listening":
                     return
                 validate_ready()
                 source = get_job(suite["source_job_id"])["request"]
@@ -151,5 +151,8 @@ class BenchmarkLab:
         except Exception as exc:
             case.update(status="failed", error=str(getattr(exc, "detail", exc)))
             suite.update(status="failed", error=case["error"])
-            control.close()
+            try:
+                control.close()
+            except (OSError, ValueError) as close_error:
+                suite["error"] += f"; shutdown failed: {close_error}"
         self.save(suite)
