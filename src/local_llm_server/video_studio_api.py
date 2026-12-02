@@ -22,7 +22,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from fastapi import FastAPI, HTTPException, Request as APIRequest
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from .adaptive_memory import MemoryProfile, plan_memory
@@ -272,6 +272,16 @@ def install_video_studio_api(application: FastAPI) -> FastAPI:
 
     application.router.lifespan_context = lifespan
 
+    if managed:
+        @application.middleware("http")
+        async def local_video_only(request: APIRequest, call_next):
+            if request.url.path.startswith("/api/v1/video-studio/"):
+                try:
+                    require_loopback(request)
+                except HTTPException as exc:
+                    return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+            return await call_next(request)
+
     @application.get("/api/v1/video-studio/runtime", tags=["Video Studio"])
     def runtime(request: APIRequest):
         if not managed:
@@ -304,6 +314,20 @@ def install_video_studio_api(application: FastAPI) -> FastAPI:
                 raise HTTPException(409, "Wait for active jobs to finish or cancel them first.")
             control.close()
             return control.snapshot()
+
+    @application.post("/api/v1/video-studio/runtime/recover", tags=["Video Studio"])
+    def recover_runtime(request: APIRequest):
+        require_loopback(request)
+        with store.lock:
+            if not managed or control.snapshot()["owned"] or control.port_open():
+                raise HTTPException(409, "Recovery is allowed only with a stopped managed runtime.")
+            lost = 0
+            for job in store.list():
+                if job["status"] not in TERMINAL:
+                    job.update(status="lost", error="Unfinished job released after runtime interruption.")
+                    store.save(job)
+                    lost += 1
+            return {"lost_jobs": lost}
 
     @application.get("/api/v1/video-studio/runtime/logs", tags=["Video Studio"])
     def runtime_logs(request: APIRequest):

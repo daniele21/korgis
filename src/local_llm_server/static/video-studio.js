@@ -15,7 +15,7 @@
         return body;
     }
     const post = data => ({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
-    const markup = '<div class="vs-header"><div><h2>Video Studio</h2><p class="vs-muted">Create, monitor and reproduce local video generations.</p></div><span class="vs-status" id="vs-engine" role="status">Checking runtime…</span></div><section class="vs-runtime-bar"><div><strong id="vs-runtime-title">Local video runtime</strong><p class="vs-muted" id="vs-runtime-detail">Checking ownership…</p></div><div class="vs-runtime-actions"><button type="button" class="vs-btn primary" id="vs-start-runtime" disabled>Start runtime</button><button type="button" class="vs-btn" id="vs-stop-runtime" disabled>Stop runtime</button></div><div id="vs-runtime-error" class="vs-error" role="alert"></div></section>'+
+    const markup = '<div class="vs-header"><div><h2>Video Studio</h2><p class="vs-muted">Create, monitor and reproduce local video generations.</p></div><span class="vs-status" id="vs-engine" role="status">Checking runtime…</span></div><section class="vs-runtime-bar"><div><strong id="vs-runtime-title">Local video runtime</strong><p class="vs-muted" id="vs-runtime-detail">Checking ownership…</p></div><div class="vs-runtime-actions"><button type="button" class="vs-btn primary" id="vs-start-runtime" disabled>Start runtime</button><button type="button" class="vs-btn" id="vs-stop-runtime" disabled>Stop runtime</button><button type="button" class="vs-btn" id="vs-recover-runtime" hidden>Release interrupted jobs</button></div><div id="vs-runtime-error" class="vs-error" role="alert"></div></section>'+
     '<div class="vs-layout"><form class="vs-panel" id="vs-form"><h3>Create video</h3><div class="vs-muted">LTX-2.5 Distilled · Q4 GGUF · dedicated native runtime</div>'+
     '<label>Mode<select id="vs-mode"><option value="text">Text to video</option><option value="image">Image to video</option></select></label>'+
     '<label id="vs-image-wrap" hidden>Starting frame<input type="file" id="vs-image" accept="image/png,image/jpeg,image/webp"><span class="vs-help" id="vs-image-label"></span></label>'+
@@ -68,6 +68,8 @@
         text('runtime-detail',plan?plan.profile+' · '+plan.backend_budget_gib+' GiB · prefetch '+(plan.prefetch?'on':'off')+' · planned placement':r?.error||(!enabled?'Managed controls disabled. Enable KORGIS_VIDEO_STUDIO_MANAGED=1.':r?.status==='external'?'Stop the externally started server in its terminal before using managed mode.':'Choose your memory profile and start the runtime.'));
         q('start-runtime').disabled=!enabled||!r?.platform_supported||owned||r?.status==='external'||active||state.runtimeBusy||state.busy;
         q('stop-runtime').disabled=!owned||active||state.runtimeBusy||state.busy;
+        q('recover-runtime').hidden=!enabled||owned||r?.status==='external'||!active;
+        q('recover-runtime').disabled=state.runtimeBusy;
         q('log-wrap').hidden=!enabled;
         for(const id of ['profile','budget','prefetch'])q(id).disabled=owned||state.runtimeBusy;
     }
@@ -76,7 +78,8 @@
         state.runtimeBusy=true;renderRuntime();syncForm();text('runtime-error','');
         try {
             const payload=action==='start'?{profile:q('profile').value,budget_gib:q('budget').value?Number(q('budget').value):null,prefetch:q('prefetch').checked}:{};
-            state.runtime=await api('/runtime/'+action,post(payload));
+            const result=await api('/runtime/'+action,post(payload));
+            if(action==='recover'){state.jobs=(await api('/jobs')).jobs;}else{state.runtime=result;}
             state.ready=false;
         }catch(e){text('runtime-error',e.message);}
         finally{state.runtimeBusy=false;renderRuntime();syncForm();refresh();}
@@ -153,6 +156,7 @@
             }
             if(!state.selected&&state.jobs.length)state.selected=state.jobs[0].id;
             render();syncForm();
+            if(q('log-wrap').open&&state.runtime?.enabled)await refreshLogs();
         }catch(e){state.ready=false;text('engine','Connection unavailable');text('notice',e.message);syncForm();}
         try {
             const response=await fetch('/api/v1/resources');
@@ -201,6 +205,7 @@
         q('copy-plan').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(q('command').textContent);text('placement','Launch command copied. Stop the previous server before running.');}catch{ text('placement','Clipboard unavailable; select and copy the command above.');}});
         q('start-runtime').addEventListener('click',()=>runtimeAction('start'));
         q('stop-runtime').addEventListener('click',()=>runtimeAction('stop'));
+        q('recover-runtime').addEventListener('click',()=>{if(window.confirm('Mark unfinished jobs as lost? Completed saved videos are not affected.'))runtimeAction('recover');});
         q('refresh-logs').addEventListener('click',refreshLogs);
         q('log-wrap').addEventListener('toggle',()=>{if(q('log-wrap').open)refreshLogs();});
         syncDecoder();syncForm();refresh();setInterval(refresh,2000);
