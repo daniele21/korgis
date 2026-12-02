@@ -14,17 +14,20 @@ import re
 import threading
 import time
 import uuid
+from contextlib import asynccontextmanager
+from urllib.parse import urlsplit
 from pathlib import Path
 from typing import Literal
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request as APIRequest
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from .adaptive_memory import MemoryProfile, plan_memory
 from .resource_observation import _observer_for_platform
+from .video_runtime_control import VideoRuntimeControl
 
 MODEL = "ltx-2.5-distilled-gguf-q4"
 SIGMAS = [1, .99375, .9875, .98125, .975, .909375, .725, .421875, 0]
@@ -32,6 +35,26 @@ TERMINAL = {"completed", "failed", "cancelled", "lost"}
 MAX_RESPONSE = 96 * 1024 * 1024
 NATIVE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 LOCAL_ID = re.compile(r"[a-f0-9]{32}")
+
+
+class RuntimeStartRequest(BaseModel):
+    profile: MemoryProfile = "automatic"
+    budget_gib: int | None = Field(default=None, ge=4, le=256)
+    prefetch: bool | None = None
+
+
+def require_loopback(request: APIRequest) -> None:
+    local = {"127.0.0.1", "::1", "localhost"}
+    if request.client is None or request.client.host not in local:
+        raise HTTPException(403, "Managed runtime controls require a loopback client.")
+    host = request.url.hostname
+    origin = request.headers.get("origin")
+    if host not in local:
+        raise HTTPException(403, "Managed runtime controls require a loopback host.")
+    if origin:
+        parsed = urlsplit(origin)
+        if parsed.scheme != request.url.scheme or parsed.netloc != request.url.netloc:
+            raise HTTPException(403, "Cross-origin runtime control is forbidden.")
 
 
 class VideoRequest(BaseModel):
@@ -205,9 +228,89 @@ def install_video_studio_api(application: FastAPI) -> FastAPI:
     if getattr(application.state, "video_studio_installed", False):
         return application
     application.state.video_studio_installed = True
-    enabled = os.getenv("KORGIS_VIDEO_STUDIO_PORT")
+    managed = os.getenv("KORGIS_VIDEO_STUDIO_MANAGED") == "1"
+    enabled = os.getenv("KORGIS_VIDEO_STUDIO_PORT") or ("8095" if managed else None)
     native = NativeVideo(int(enabled)) if enabled else None
     store = VideoStore(Path(os.getenv("KORGIS_VIDEO_STUDIO_DIR", "~/.local-llm/video-studio")).expanduser())
+    control = VideoRuntimeControl(int(enabled or 8095), store.root, enabled=managed)
+    stopping = threading.Event()
+    previous_lifespan = application.router.lifespan_context
+
+    def collect():
+        while not stopping.wait(2):
+            if native is None:
+                continue
+            with store.lock:
+                if managed:
+                    control.snapshot()
+                for job in store.list():
+                    if stopping.is_set():
+                        return
+                    if job["status"] not in TERMINAL:
+                        try:
+                            observe(store, native, job)
+                        except (HTTPException, OSError, ValueError):
+                            # A temporary outage is not a terminal job state.
+                            continue
+
+    @asynccontextmanager
+    async def lifespan(app):
+        async with previous_lifespan(app) as state:
+            stopping.clear()
+            worker = None
+            if native is not None:
+                worker = threading.Thread(target=collect, name="video-collector", daemon=True)
+                worker.start()
+            try:
+                yield state
+            finally:
+                stopping.set()
+                if worker is not None:
+                    worker.join(timeout=17)
+                # Own processes only; an externally launched server is untouched.
+                control.close()
+
+    application.router.lifespan_context = lifespan
+
+    @application.get("/api/v1/video-studio/runtime", tags=["Video Studio"])
+    def runtime(request: APIRequest):
+        if not managed:
+            return {"enabled": False, "owned": False, "status": "external" if enabled else "disabled"}
+        require_loopback(request)
+        with store.lock:
+            return control.snapshot()
+
+    @application.post("/api/v1/video-studio/runtime/start", status_code=202, tags=["Video Studio"])
+    def start_runtime(payload: RuntimeStartRequest, request: APIRequest):
+        require_loopback(request)
+        with store.lock:
+            if any(j["status"] not in TERMINAL for j in store.list()):
+                raise HTTPException(409, "Unfinished jobs exist. Recover or cancel them before starting a new runtime.")
+            manager = getattr(application.state, "runtime_manager", None)
+            if manager is not None and manager.list():
+                raise HTTPException(409, "Unload other resident models in Models & Runtimes before starting video.")
+            try:
+                return control.start(payload.profile, payload.budget_gib, payload.prefetch)
+            except (OSError, ValueError) as exc:
+                raise HTTPException(409, str(exc)) from exc
+
+    @application.post("/api/v1/video-studio/runtime/stop", tags=["Video Studio"])
+    def stop_runtime(request: APIRequest):
+        require_loopback(request)
+        with store.lock:
+            if not control.snapshot()["owned"]:
+                raise HTTPException(409, "No owned runtime to stop. External processes are not managed.")
+            if any(j["status"] not in TERMINAL for j in store.list()):
+                raise HTTPException(409, "Wait for active jobs to finish or cancel them first.")
+            control.close()
+            return control.snapshot()
+
+    @application.get("/api/v1/video-studio/runtime/logs", tags=["Video Studio"])
+    def runtime_logs(request: APIRequest):
+        require_loopback(request)
+        if not managed:
+            raise HTTPException(409, "Managed runtime logs are unavailable.")
+        return {"text": control.logs()}
 
     def engine() -> NativeVideo:
         if native is None:
@@ -218,6 +321,8 @@ def install_video_studio_api(application: FastAPI) -> FastAPI:
     def capabilities():
         if native is None:
             return {"ready": False, "reason": "Dedicated video runtime is not configured."}
+        if managed and not control.port_open():
+            return {"ready": False, "reason": "Managed runtime is not listening yet."}
         try:
             caps = native.capabilities()
         except HTTPException as exc:
@@ -253,6 +358,8 @@ def install_video_studio_api(application: FastAPI) -> FastAPI:
         if req.preview and "proj" not in caps.get("preview_modes", []):
             raise HTTPException(422, "Native projected previews are not supported.")
         with store.lock:
+            if managed and not control.snapshot()["owned"]:
+                raise HTTPException(409, "Start the owned runtime in Video Studio first.")
             data = adapter.call("/sdcpp/v1/vid_gen", payload)
             upstream = data.get("id", "")
             if not isinstance(upstream, str) or not NATIVE_ID.fullmatch(upstream):
@@ -260,7 +367,8 @@ def install_video_studio_api(application: FastAPI) -> FastAPI:
             job = {"id": uuid.uuid4().hex, "native_id": upstream, "model": MODEL,
                    "request": req.model_dump(), "status": "queued", "created": int(time.time() * 1000),
                    "started": None, "completed": None, "queue_position": None,
-                   "result": None, "error": None, "cancel_requested": False}
+                   "result": None, "error": None, "cancel_requested": False,
+                   "startup_plan": control.plan if managed else None}
             store.save(job)
             return public_job(job)
 

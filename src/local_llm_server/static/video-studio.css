@@ -41,3 +41,11 @@
 
 .vs-command { white-space:pre-wrap; overflow-wrap:anywhere; background:var(--ds-bg); border:1px solid var(--ds-border); border-radius:8px; padding:10px; font-size:.75rem; user-select:text; }
 #vs-custom-tiling { display:grid; gap:10px; }
+
+.vs-runtime-bar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; border:1px solid var(--ds-border-subtle); background:var(--ds-surface-1); border-radius:var(--ds-radius-lg); padding:14px 16px; margin-bottom:16px; }
+.vs-runtime-bar p { margin:4px 0 0; }
+.vs-runtime-actions { display:flex; gap:8px; flex-wrap:wrap; }
+.vs-runtime-bar .vs-error { flex-basis:100%; }
+.vs-runtime-bar .vs-error:empty { display:none; }
+.vs-log { max-height:260px; overflow:auto; }
+[data-video-studio] [hidden] { display:none !important; }

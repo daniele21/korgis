@@ -1,0 +1,105 @@
+"""Opt-in ownership of one dedicated local Apple Silicon video subprocess."""
+from __future__ import annotations
+
+import os
+import platform
+import socket
+import subprocess
+import time
+from pathlib import Path
+
+from .adaptive_memory import MemoryProfile, plan_memory
+from .resource_observation import _observer_for_platform
+from .stable_diffusion_cpp_compat import resolve_sd_server_binary
+from .video_runtime import DEFAULT_ROOT, launch_command
+
+
+class VideoRuntimeControl:
+    def __init__(self, port: int, root: Path, *, enabled: bool = False):
+        self.port = port
+        self.root = root
+        self.enabled = enabled
+        self.process: subprocess.Popen | None = None
+        self.plan: dict | None = None
+        self.started: float | None = None
+        self.error: str | None = None
+        self.log_path = root / "runtime.log"
+
+    def port_open(self) -> bool:
+        try:
+            with socket.create_connection(("127.0.0.1", self.port), timeout=.25):
+                return True
+        except OSError:
+            return False
+
+    def snapshot(self) -> dict:
+        if self.process is not None:
+            code = self.process.poll()
+            if code is not None:
+                self.error = f"Owned runtime exited (code {code}). See runtime logs."
+                self.process = None
+                self.plan = None
+            elif self.started is not None and time.monotonic() - self.started > 300 and not self.port_open():
+                self.close()
+                self.error = "Runtime did not open its port within 300 seconds."
+        owned = self.process is not None
+        listening = self.port_open()
+        status = ("listening" if listening else "starting") if owned else (
+            "external" if listening else "failed" if self.error else "stopped"
+        )
+        return {
+            "enabled": self.enabled, "owned": owned, "status": status, "port": self.port,
+            "startup_plan": self.plan if owned else None,
+            "error": self.error, "platform_supported": self.supported(),
+        }
+
+    @staticmethod
+    def supported() -> bool:
+        return platform.system() == "Darwin" and platform.machine() in ("arm64", "aarch64")
+
+    def start(self, profile: MemoryProfile, budget_gib: int | None, prefetch: bool | None) -> dict:
+        if not self.enabled or not self.supported():
+            raise ValueError("Managed video runtime is disabled or unsupported. Enable it on Apple Silicon.")
+        state = self.snapshot()
+        if state["owned"] or state["status"] == "external":
+            raise ValueError("Stop the existing video runtime first; external processes are never terminated by Korgis.")
+        plan = plan_memory(_observer_for_platform().snapshot(), profile, budget_gib, prefetch)
+        if plan.available_gib is None or plan.budget_gib > int(plan.available_gib) - plan.headroom_gib:
+            raise ValueError("Insufficient observed memory headroom. Unload other models or lower the budget.")
+        binary = resolve_sd_server_binary({})
+        model_dir = Path(os.getenv("KORGIS_VIDEO_MODEL_DIR", DEFAULT_ROOT)).expanduser()
+        command = launch_command(binary, model_dir, self.port, plan)
+        # Bind check also rejects a port reserved by a non-listening process.
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", self.port))
+        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd = os.open(self.log_path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            self.process = subprocess.Popen(command, stdin=subprocess.DEVNULL,
+                                            stdout=stream, stderr=subprocess.STDOUT,
+                                            start_new_session=True)
+        self.plan = plan.public()
+        self.started = time.monotonic()
+        self.error = None
+        return self.snapshot()
+
+    def close(self) -> None:
+        process = self.process
+        if process is not None and process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+        self.process = None
+        self.plan = None
+        self.started = None
+
+    def logs(self) -> str:
+        try:
+            with self.log_path.open("rb") as stream:
+                stream.seek(max(0, self.log_path.stat().st_size - 32768))
+                return stream.read(32768).decode("utf-8", errors="replace")
+        except OSError:
+            return ""
