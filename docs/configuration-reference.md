@@ -162,6 +162,22 @@ claim is approved without calibrated 32-GiB Mac evidence. A configuration
 override `resource_estimate_bytes` remains an operator assertion, not measured
 proof, and must not be reduced merely to bypass admission.
 
+For a pinned single-runtime pilot, the existing read-only Mac preflight
+also accepts `--expected-binary-sha256`, `--expected-model-sha256` and the four
+`--pilot-*` budget options: cache GiB, backend overhead bytes, context-cache
+bytes and safety-margin bytes. All four positive integers and both exact
+lowercase SHA-256 digests are required together for a budgeted pilot. The
+binary digest is checked before invoking its CLI. The model digest and disk
+size are observed without model loading. The configured resident envelope
+includes the **entire artifact plus cache and overheads**, and a standalone
+single-runtime snapshot calls the existing `ResourceManager.preview_reservation`
+with the same conservative host gate and configured environment memory budget.
+It does not read a running server's ledger, prove actual model fit, or
+authorize a load; `load_authorized=false` even on a non-rejected snapshot.
+The supplied component budgets are assertions, not measurements. This pilot
+is scoped to a single-file text MoE GGUF, not split artifacts or multimodal
+runtimes. No native engine or guard behavior changes.
+
 Representative acceptance requires matched GGUF/model identity, standard
 mmap vs experimental MoE streaming comparisons, TTFT/prefill/decode, page
 fault/swap, real RSS/host headroom, cache behavior, error recovery,
