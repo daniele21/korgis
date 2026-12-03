@@ -27,7 +27,8 @@ Upstream Metal evidence is for a fitting OLMoE; >RAM evidence is CUDA, not Mac.
 | MOE-1 | Exact-identity, conservative budgeted preflight | moe_stream_preflight, tests, configuration reference | #254/#256 | yes | DONE |
 | MOE-2 | Reviewed experimental binary and fitting MoE artifact | compatibility, hosted CLI build, pilot inputs and runner evidence | explicit provenance | yes | ACTIVE |
 | MOE-3 | Bounded real Mac mmap vs streaming A/B and lifecycle | device evidence / runner | MOE-1, MOE-2 | no | BLOCKED |
-| MOE-4 | Evidence-bound resident component budget and admission | memory_envelope, runtime/resource tests and identity | MOE-3 | no | BLOCKED |
+| MOE-4a | Metadata-only OLMoE tensor inventory and cache scenarios | moe_gguf_inventory and tests | pinned source | yes | DONE |
+| MOE-4 | Evidence-bound resident component budget and admission | memory_envelope, runtime/resource tests and identity | MOE-3, MOE-4a | no | BLOCKED |
 | MOE-5 | Larger model and multi-runtime validation | real device evidence / release | MOE-4 | no | BLOCKED |
 
 ## Current executable slice
@@ -49,6 +50,13 @@ passed at `517fecd`, without model execution. This is historical tooling
 proof; changed candidates require applicable exact-head checks. Verify the
 local model and binary digests before running. Neither artifact has been acquired on the Mac. No upstream checkout/build
 or unreviewed code execution on the shared Mac through the main-only route.
+
+MOE-4a integrated via [#297](https://github.com/daniele21/korgis/pull/297),
+STRONG at `32b27ef`, merged on dev as `981d422`. Metadata-only
+serialized tensor and cache slot arithmetic, OLMoE v3 single-file only.
+No verified artifact digest, KV/compute estimate or reduction in admission.
+Central read-only inventory proposal [local-runner-infra #340](https://github.com/daniele21/local-runner-infra/pull/340)
+requires separate owner review and main request; no fork execution.
 
 ## First pilot candidate (public identity, not local verification)
 
@@ -80,7 +88,7 @@ evidence consider calibrated reduced resident accounting. No release without
 FULL and applicable representative evidence. Preserve current main/dev
 divergence; do not promote merely to run a pilot.
 
-Resume: base dev 15e3cce; issue #255 is the device acceptance tracker.
+Resume: base dev 981d422; issue #255 is the device acceptance tracker.
 Existing central CI has a deterministic local-test entrypoint but no
 qualified MoE task; source-owned runner requires reviewed main ancestry.
 No model or compatible experimental binary has been verified on the Mac.
