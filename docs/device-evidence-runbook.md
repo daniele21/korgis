@@ -30,54 +30,24 @@ Rules:
 
 ## Experimental MoE SSD streaming: read-only Mac preflight
 
-The optional experimental MoE expert-streaming launcher preview is integrated
-only in `dev`; upstream llama.cpp PR #25294 is not a stable release.
-Before any model is started on the representative Mac, execute the **read-only**
-preflight against an explicitly selected, reviewed and attributable experimental
-`llama-server` binary. This task never starts inference and cannot assert
-large-model fit or native reclamation.
+Use an explicitly selected, reviewed experimental binary. See the
+[MoE pilot](workstreams/moe-out-of-core-pilot.md) for pinned identities,
+matched mmap/cache experiments and runner restrictions.
 
 ```bash
 uv run --frozen python -m local_llm_server.moe_stream_preflight \
   --binary "/absolute/path/to/reviewed/experimental/llama-server" \
-  --output "$HOME/.local-llm-server/evidence/moe-stream-preflight.json"
+  --output "$EVIDENCE_DIR/moe-stream-preflight.json"
 ```
 
-Optionally supply `--model-path "/absolute/path/to/verified/model.gguf"`
-to compute SHA-256 and file size via sequential reads; private paths are
-never serialized into the report. A missing/unsupported binary, unsupported
-host, absent flags, failed memory observation or insufficient headroom causes
-a nonzero exit with a typed `blocked` reason. A `ready_for_bounded_pilot`
-result proves **only** an attributable selected binary, advertised flags and
-an observational host-memory preflight. It does not prove the model will fit,
-that the selected GGUF is a supported MoE architecture or that a cache budget
-is safe. No binary is downloaded or installed automatically. On macOS, do not
-assume Linux `O_DIRECT` flags are usable; pilot streaming without direct I/O.
-
-For a pinned single-runtime diagnostic include both expected SHA-256 values
-and all four positive pilot budget components described in the configuration
-reference. It calls the canonical ResourceManager preview; it is not permission
-to load. The pinned experimental fork has its own explicit CLI compatibility
-profile, allowing the same source binary to run the mmap baseline and
-expert-streaming comparison without direct I/O.
-
-For the first device campaign use the same verified single-file OLMoE GGUF,
-one context/parallel slot, fixed context/ubatch/thread/GPU settings, prompt
-cache disabled, fit adjustments disabled, fixed seed and prompt workload.
-Start with standard mmap, then expert cache 1 GiB and 2 GiB (configured test
-points, not guaranteed workable capacities); repeat matched cold and warm
-conditions without OS-wide cache purges. Stop on refusal, elevated pressure,
-unexpected process exit or failed cleanup. Use managed lifecycle and retain
-only bounded evidence; record cache hit rate and I/O as unavailable if no
-native measurement exists.
-
-Self-hosted runner notes: `source-owned-mac-pilot.yml` requires Korgis
-`main` ancestry and a source manifest; this experimental preview is in
-`dev`. The current `.github/ci/local-test.sh` exists but performs
-deterministic structural checks, not a qualified MoE native task. Hosted
-macOS compilation/CLI proof does not authorize execution on the shared Mac.
-Do not bypass these security requirements simply to collect evidence.
-See issue #255 for the bounded campaign and required integration path.
+For a budgeted diagnostic supply the exact binary/model SHA-256 values,
+model path and four positive budget components in the configuration
+reference. Refusal is typed and nonzero; readiness is observational,
+not permission to load or proof of memory fit. The report stays path-free.
+No direct I/O, automatic download, installation or memory discount.
+Use the same verified model and one managed runtime; stop on pressure,
+refusal or cleanup failure. Shared Mac execution requires a separately
+approved immutable task; hosted compile/CLI proof does not authorize it.
 
 ## llama.cpp v1.0.0 — release-only representative Mac evidence
 

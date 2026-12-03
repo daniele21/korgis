@@ -69,9 +69,13 @@ PRODUCT_FEATURE; ITERATION until candidate validation; STRONG expected for
 resource/native changes (repository selector is authoritative); deterministic
 gates REMOTE_AUTOMATED when local execution unavailable. REAL_ENVIRONMENT
 required for streaming memory calibration. Start with one context, one
-runtime, no direct-I/O assumption on macOS, bounded tokens/cache, matched
-settings; record pressure, swap deltas, RSS, I/O/cache metrics where supported,
-TTFT/prefill/decode and cleanup. Safe refusal is valid. Only after empirical
+runtime, no direct I/O on macOS, fixed context/ubatch/thread/GPU settings,
+prompt cache and fit adjustments disabled, fixed seed/prompt. Compare
+mmap with 1 GiB and 2 GiB cache test points (not capacity guarantees);
+repeat matched cold/warm conditions without OS-wide purges. Stop on
+refusal, elevated pressure, unexpected exit or failed cleanup. Record pressure, swap deltas, RSS, I/O/cache metrics where supported,
+TTFT/prefill/decode and cleanup; missing native counters remain unavailable.
+Safe refusal is valid. Only after empirical
 evidence consider calibrated reduced resident accounting. No release without
 FULL and applicable representative evidence. Preserve current main/dev
 divergence; do not promote merely to run a pilot.
