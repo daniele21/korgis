@@ -178,6 +178,21 @@ The supplied component budgets are assertions, not measurements. This pilot
 is scoped to a single-file text MoE GGUF, not split artifacts or multimodal
 runtimes. No native engine or guard behavior changes.
 
+For metadata-only OLMoE cache planning, run:
+```bash
+python -m local_llm_server.moe_gguf_inventory --model-path /path/to/olmoe.gguf \
+  --cache-gib 1 --cache-gib 2
+```
+The diagnostic supports single-file little-endian GGUF v3 OLMoE with the
+initial Q4_K_M tensor types. It reports routed expert and other serialized
+tensor bytes, per-layer expert sizes, and the pinned fork's predicted
+slot count (at least the active experts). It flags cache-floor overruns
+and streaming-disabled/full-cache cases. Unknown formats fail closed.
+It does not read tensor payloads, verify the artifact digest, estimate KV
+or compute buffers, or establish actual RAM, cache use or safe admission.
+No result feeds the ResourceManager; the existing full-weights accounting
+remains unchanged. Verify the artifact separately with the pinned preflight.
+
 Representative acceptance requires matched GGUF/model identity, standard
 mmap vs experimental MoE streaming comparisons, TTFT/prefill/decode, page
 fault/swap, real RSS/host headroom, cache behavior, error recovery,

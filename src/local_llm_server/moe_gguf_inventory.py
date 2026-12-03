@@ -197,6 +197,8 @@ def _parse(stream: BinaryIO, file_bytes: int, cache_gib: tuple[int, ...]) -> dic
     for gib in cache_gib:
         budget = gib * _GIB
         slots = max(budget // per_slot, active)
+        if slots > 2**32 - 1:
+            raise InventoryError("cache_slot_count_overflow")
         enabled = slots < experts
         cache = slots * per_slot if enabled else 0
         scenarios.append({
@@ -253,7 +255,7 @@ def inventory(path: Path, cache_gib: tuple[int, ...] = (1, 2)) -> dict:
         # Reject non-regular files before opening (e.g. pipes/devices).
         if not stat.S_ISREG(path.stat().st_mode):
             raise InventoryError("regular_file_required")
-        with path.open("rb") as stream:
+        with path.open("rb", buffering=0) as stream:
             before = os.fstat(stream.fileno())
             if not stat.S_ISREG(before.st_mode):
                 raise InventoryError("regular_file_required")
