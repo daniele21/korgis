@@ -1,7 +1,7 @@
 # MoE out-of-core pilot
 
 Status: active
-Last reviewed: 2026-12-03
+Last reviewed: 2026-12-02
 Owner: Korgis runtime admission and llama-server adapter
 Read when: preparing experimental MoE SSD streaming or a calibrated memory envelope
 
@@ -43,11 +43,11 @@ and default mode remain unchanged.
 
 MOE-2: source inspection found that the pinned fork exposes --mmap/--no-mmap
 and --no-direct-io but not --load-mode. The explicit experimental compatibility
-profile maps those exact native flags and checks the actual CLI. A hosted
-macOS build/CLI smoke will verify both commands without loading a model or
-running fork code on the shared personal Mac. Then
-select the initial fitting-model candidate below; verify local artifact and
-binary digests before running. Neither artifact has been acquired on the Mac. No upstream checkout/build
+profile maps those exact native flags and checks the actual CLI. The initial hosted
+[Metal build and CLI smoke](https://github.com/daniele21/korgis/actions/runs/46991733842)
+passed at `517fecd`, without model execution. This is historical tooling
+proof; changed candidates require applicable exact-head checks. Verify the
+local model and binary digests before running. Neither artifact has been acquired on the Mac. No upstream checkout/build
 or unreviewed code execution on the shared Mac through the main-only route.
 
 ## First pilot candidate (public identity, not local verification)

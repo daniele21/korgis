@@ -1,7 +1,7 @@
 # Current State
 
 Status: active
-Last reviewed: 2026-12-03
+Last reviewed: 2026-12-02
 
 Korgis / Local LLM Server is a local-first multi-backend AI runtime
 control plane; Local LLM Studio provides browser control. Hosted tests
@@ -42,15 +42,12 @@ model eviction; post-stop memory deltas remain observational.
   and M8 capacity previews (#277–#280) are not a stable embedding API
   or proof of device fit. Multi-role M8.4, M9–M10, M12 and authorization
   (#229) remain pending; ClosedRoom migration is consumer-owned.
-- llama.cpp v1 (#262) remains **opt-in**, with explicit FP8/MoE flags;
-  independent Python 0.3.36 is not its C API. Real HTTP/stream/unload
-  plus Python canaries [PASS twice](https://github.com/daniele21/local-runner-infra/actions/runs/43629484166);
-  historical v0.3/v1 lifecycle [6/6 PASS](https://github.com/daniele21/local-runner-infra/actions/runs/43633636676);
+- llama.cpp v1 (#262) is opt-in; Python 0.3.36 is independent.
+  Real HTTP/stream/unload and Python canaries
+  [PASS twice](https://github.com/daniele21/local-runner-infra/actions/runs/43629484166);
   [8/8 managed resource cycles](https://github.com/daniele21/local-runner-infra/actions/runs/43635780313)
-  report bounded RSS/HTTP observations. Neither larger-model
-  [admission refusal](https://github.com/daniele21/local-runner-infra/actions/runs/43636178878)
-  nor refused SSE startup qualifies production reclamation;
-  LC7 **release-blocked**. See
+  are bounded observations, not production reclamation proof. LC7 remains
+  release-blocked; full historical evidence in
   `docs/workstreams/llama-cpp-v1-integration.md`.
 
 - Experimental MoE SSD streaming: pinned, conservative preflight #294
@@ -90,7 +87,7 @@ Previous `dev@427de51d` deterministic
 [Repository Health #43773565483](https://github.com/daniele21/korgis/actions/runs/43773565483),
 and [local-ci/mac #43773579801](https://github.com/daniele21/local-runner-infra/actions/runs/43773579801)
 are **PASS**, but do not qualify LC7 hardware behavior.
-Current `dev@18c8d05d` [FULL #43824698200](https://github.com/daniele21/korgis/actions/runs/43824698200)
+Historical `dev@18c8d05d` [FULL #43824698200](https://github.com/daniele21/korgis/actions/runs/43824698200)
 **FAILS**: pre-existing `diskcache` security exception expired
 2026-11-15. See [security issue #286](https://github.com/daniele21/korgis/issues/286).
 Do not bypass the audit or auto-extend the exception.

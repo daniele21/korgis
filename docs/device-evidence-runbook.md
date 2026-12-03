@@ -3,7 +3,7 @@
 Status: active procedure
 Owner: local-llm-server
 Read when: executing TH-E1, EV-3, HE-2, RES-2 or RRG-5 on the representative Mac
-Last reviewed: 2026-12-03
+Last reviewed: 2026-12-02
 
 This runbook turns hardware-dependent evidence into repeatable commands. Private model paths stay local. Validators emit bounded public-safe summaries and never promote repository maturity or automatic-eviction policy automatically.
 
