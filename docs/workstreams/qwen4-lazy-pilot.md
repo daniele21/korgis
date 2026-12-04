@@ -37,7 +37,7 @@ automated gates required; no release promotion. FULL currently blocked
 by expired diskcache exception #286. Upstream lazy auto threshold is
 strictly greater than 4 GiB; Korgis explicit v1.1.1 defaults to off,
 requires mmap for on/auto and rejects native env override and mixed
-MoE cache configurations. No change to prior version options.
+explicit SSD expert streaming. A later opt-in native cache experiment is described below. No change to prior version options.
 Use text-only mode; projector separate. Real Mac evidence requires
 reviewed exact binary and complete artifacts, host headroom, matched
 context, one runtime, pressure/swap/TTFT/decode and lifecycle cleanup.
@@ -45,7 +45,7 @@ Qwen4 text-only registry entry is explicit, never the default. MCB owns
 external evaluation; require a current all-shard receipt and public identity. Do not reuse the
 older experimental backend or enable the projector. A safe refusal is valid.
 Do not equate metadata arithmetic or hosted
-CLI build with physical RAM availability. No pilot started yet.
+CLI build with physical RAM availability. An exploratory operator-run generation is recorded below; managed physical qualification remains blocked.
 
 
 ## Native allocation estimate before real inference
@@ -113,9 +113,8 @@ Run the same no-inference probe with CPU placement and cache 0, 1024 or
 2048 MiB. Cache CPU-share is fixed at zero for the diagnostic. The
 canonical standalone admission preview adds the entire cache request to
 full shard bytes and native context/compute estimates; no serving
-discount. The combination of lazy PLE and host expert cache is still
-explicitly rejected by the serving launcher pending actual qualification.
-This diagnostic does not change that guard.
+discount. The native fit probe does not qualify serving. A later opt-in serving
+experiment requires ordinary CPU buffers (repack off), as described below.
 
 Operator's current full bundle verification succeeded; both previously
 reported fit runs used the same manifest and exact fit binary. No
@@ -179,3 +178,30 @@ on abnormal pressure, missing swap or >256 MiB swap growth at checkpoints.
 The current reported headroom is expected to be insufficient even for
 this canary. Do not retry on unchanged headroom. It qualifies neither
 Qwen4 PLE nor GPU expert cache; those require independent evidence.
+
+
+## Functional baseline and focused optimization
+
+Operator-reported successful HTTP generation on 32 GiB Apple Silicon:
+[PR #298 observation](https://github.com/daniele21/korgis/pull/298#issuecomment-7416072630).
+Exact Korgis checkout fe197f1; native reported build-1@1579b02; mmap,
+CPU experts, lazy on, ctx 1024, batch/ubatch 128, threads 8, auto GPU,
+fit on, response cache disabled, native cache absent. Load 32.635 s,
+30 prompt tokens at 9.487 t/s, 64 generated tokens at 9.388 t/s.
+Point RSS 5.18 GiB, system swap 31.77 GiB (no immediate pre-load baseline).
+The operator disabled host guard for this exploratory run. This proves
+functional generation only. No cleanup, residency or safe admission proof.
+
+Focus on Qwen4, not the small canary or dashboard. Pinned upstream
+`llama-model-loader.cpp` CPU override considers extra buffer types;
+`llama-model.cpp` only uses mmap buffers for supported default buffer
+types. `--no-repack` disables extra CPU layouts, a plausible way to
+avoid materialized weight copies. Cache eligibility requires actual
+host weight buffers; verify native logs rather than assuming allocation.
+First compare CPU mmap + lazy with repack off, then opt-in native
+cache 1024/2048 MiB with share 0 initially, tuning CPU share only if
+measured cache is active and resource headroom allows. The launcher
+now exposes these options on exact v1.1.1; default behavior and canonical
+admission unchanged. Do not repeat forced runs under unchanged swap
+or extrapolate an admission discount. Explicit SSD expert streaming
+remains a separate native backend task.

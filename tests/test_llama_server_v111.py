@@ -86,3 +86,66 @@ def test_native_expert_placement_env_cannot_change_identity(monkeypatch, env):
     monkeypatch.setenv(env, "1")
     with pytest.raises(ValueError, match=env):
         _cmd()
+
+
+_CACHE_CFG = {
+    "llama_server_lazy_mode": "on", "llama_server_load_mode": "mmap",
+    "llama_server_expert_placement": "cpu", "llama_server_repack_mode": "off",
+    "llama_server_moe_cache_mib": 1024, "llama_server_moe_cache_cpu_share": 0.0,
+}
+_CACHE_HELP = "--lazy-mode MODE\n--cpu-moe\n--no-repack\n--moe-cache-mib N\n--moe-cache-cpu-share F"
+
+
+def test_v111_no_repack_is_explicit_and_identity_bound():
+    cfg = {"llama_server_repack_mode": "off"}
+    assert "--no-repack" in _cmd(cfg, help_text="--lazy-mode MODE\n--no-repack")
+    assert "--no-repack" not in _cmd()
+    assert resolved_config_digest(cfg) != resolved_config_digest({"llama_server_repack_mode": "on"})
+    with pytest.raises(RuntimeError, match="--no-repack"):
+        _cmd(cfg, help_text="--lazy-mode MODE\n--no-repack-other")
+    with pytest.raises(ValueError, match="v1.1.1"):
+        _cmd(cfg, compatibility=_compat("2d8a325", 1))
+
+
+@pytest.mark.parametrize("size", [1024, 2048])
+def test_v111_cpu_mmap_lazy_cache_is_additive(size, tmp_path):
+    from local_llm_server.memory_envelope import resident_memory_envelope
+
+    cfg = {**_CACHE_CFG, "llama_server_moe_cache_mib": size}
+    cmd = _cmd(cfg, help_text=_CACHE_HELP)
+    assert "--cpu-moe" in cmd and "--no-repack" in cmd
+    assert cmd[cmd.index("--moe-cache-mib") + 1] == str(size)
+    assert cmd[cmd.index("--moe-cache-cpu-share") + 1] == "0.0"
+    model = tmp_path / "model.gguf"
+    model.write_bytes(b"fixture")
+    full = {**cfg, "model_path": str(model), "resource_model_weights_bytes": 4 * 1024**3}
+    without = {**full, "llama_server_moe_cache_mib": None, "llama_server_moe_cache_cpu_share": None}
+    assert resident_memory_envelope(full).accounted_bytes == (
+        resident_memory_envelope(without).accounted_bytes + size * 1024**2
+    )
+
+
+@pytest.mark.parametrize("key,value", [
+    ("llama_server_repack_mode", None), ("llama_server_repack_mode", "on"),
+    ("llama_server_expert_placement", "auto"), ("llama_server_lazy_mode", "off"),
+    ("llama_server_load_mode", "none"), ("llama_server_moe_cache_mib", 4096),
+    ("llama_server_moe_cache_mib", True), ("llama_server_moe_stream_cache_gib", 1),
+])
+def test_v111_rejects_unqualified_cache_combinations(key, value):
+    with pytest.raises(ValueError):
+        _cmd({**_CACHE_CFG, key: value}, help_text=_CACHE_HELP)
+
+
+@pytest.mark.parametrize("env", [
+    "LLAMA_ARG_REPACK", "LLAMA_ARG_MOE_CACHE_MIB", "LLAMA_ARG_MOE_CACHE_CPU_SHARE",
+    "LLAMA_ARG_NO_HOST", "LLAMA_MOE_CACHE_TRACE",
+])
+def test_native_cache_overrides_cannot_escape_runtime_identity(monkeypatch, env):
+    monkeypatch.setenv(env, "1")
+    with pytest.raises(ValueError, match=env):
+        _cmd()
+
+
+def test_v111_cache_flag_must_be_advertised():
+    with pytest.raises(RuntimeError, match="required"):
+        _cmd(_CACHE_CFG, help_text="--lazy-mode MODE\n--cpu-moe\n--no-repack")

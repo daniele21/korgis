@@ -26,15 +26,16 @@ def build_lazy_option_args(
             raise ValueError("lazy tensor loading requires explicit mmap load mode")
         if any(cfg.get(k) is not None for k in (
             "llama_server_moe_stream_cache_gib", "llama_server_moe_stream_io_threads",
-            "llama_server_moe_cache_mib", "llama_server_moe_cache_cpu_share",
         )):
-            raise ValueError("lazy tensor loading cannot be combined with MoE cache experiments")
+            raise ValueError("lazy tensor loading cannot be combined with explicit SSD expert streaming")
     placement = cfg.get("llama_server_expert_placement")
     if placement is None:
         placement = "auto"
     if placement not in ("auto", "cpu"):
         raise ValueError("llama_server_expert_placement must be auto or cpu")
-    for key in ("LLAMA_ARG_CPU_MOE", "LLAMA_ARG_N_CPU_MOE", "LLAMA_ARG_OVERRIDE_TENSOR"):
+    for key in ("LLAMA_ARG_CPU_MOE", "LLAMA_ARG_N_CPU_MOE", "LLAMA_ARG_OVERRIDE_TENSOR",
+                "LLAMA_ARG_REPACK", "LLAMA_ARG_MOE_CACHE_MIB", "LLAMA_ARG_MOE_CACHE_CPU_SHARE",
+                "LLAMA_ARG_NO_HOST", "LLAMA_MOE_CACHE_TRACE"):
         if os.getenv(key) is not None:
             raise ValueError(f"Use Korgis expert placement configuration, not {key}")
     if placement == "cpu" and (mode == "off" or load_mode != "mmap"):
@@ -47,4 +48,12 @@ def build_lazy_option_args(
         if not re.search(r"(?<![\w-])--cpu-moe(?![\w-])", help_text):
             raise RuntimeError("Selected llama-server does not advertise --cpu-moe")
         args.append("--cpu-moe")
+    repack = cfg.get("llama_server_repack_mode")
+    if repack is not None:
+        if repack not in ("on", "off"):
+            raise ValueError("llama_server_repack_mode must be on or off")
+        flag = "--no-repack" if repack == "off" else "--repack"
+        if not re.search(r"(?<![\w-])" + re.escape(flag) + r"(?![\w-])", help_text):
+            raise RuntimeError(f"Selected llama-server does not advertise {flag}")
+        args.append(flag)
     return args

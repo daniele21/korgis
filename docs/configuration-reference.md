@@ -563,7 +563,8 @@ Use the existing pinned Metal installer with `--release v1.1.1` and
 select its versioned binary explicitly. `LOCAL_LLM_SERVER_LAZY_MODE`
 (on/auto/off) requires that exact release; unset maps to off on v1.1.1.
 On/auto requires `LOCAL_LLM_SERVER_LOAD_MODE=mmap`; never combine with
-experimental MoE streaming or host-cache options. This does not reduce
+experimental explicit SSD MoE streaming. A bounded native host-expert cache
+experiment is available only under the conditions below. This does not reduce
 resource accounting or enable Qwen4 automatically. See the Qwen4 pilot
 workstream for remaining multi-shard and physical-device gates.
 
@@ -585,3 +586,20 @@ The resolved setting is included in runtime identity; native CPU-MoE
 and tensor-override environment variables are rejected to prevent
 unrecorded placement. It is not expert SSD streaming or a memory
 discount. Admission continues to count the complete artifact.
+
+
+For v1.1.1 only, `LOCAL_LLM_SERVER_REPACK_MODE=off` requests native
+`--no-repack`, and `on` requests `--repack`. Unset preserves the existing
+native default. Repacking can use extra CPU buffer layouts rather than
+ordinary host-mapped weights; disabling it may avoid copies, but CPU speed
+and memory residency must be measured. The setting is fingerprinted.
+
+An explicitly selected v1.1.1 CPU expert configuration with mmap,
+lazy on/auto and repack off may request `LOCAL_LLM_SERVER_MOE_CACHE_MIB=1024`
+or `2048` and optional `LOCAL_LLM_SERVER_MOE_CACHE_CPU_SHARE=0.0..1.0`.
+No default changes. The cache is additive to full artifact accounting,
+not a bounded SSD read cache or a resident discount. Native cache flags,
+repack and host-buffer overrides and cache trace environment variables
+are rejected rather than silently altering runtime identity. Native
+cache allocation/activation and throughput remain unqualified; inspect
+actual allocation logs and cache statistics. FP8 remains v1.0.0-only.

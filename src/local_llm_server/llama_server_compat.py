@@ -363,6 +363,8 @@ def build_llama_server_command(
     if mmproj_path is not None:
         cmd.extend(["--mmproj", str(mmproj_path)])
 
+    if cfg.get("llama_server_repack_mode") is not None and not compatibility.exact_v111_release:
+        raise ValueError("explicit repack mode requires an attributable v1.1.1 llama-server")
     if cfg.get("llama_server_expert_placement") is not None and not compatibility.exact_v111_release:
         raise ValueError("explicit expert placement requires an attributable v1.1.1 llama-server")
     if cfg.get("llama_server_lazy_mode") is not None and not compatibility.exact_v111_release:
@@ -500,6 +502,7 @@ def build_llama_server_command(
     cmd.extend(build_v1_option_args(
         cfg,
         exact_v1_release=compatibility.exact_v1_release,
+        exact_v111_release=compatibility.exact_v111_release,
         binary=binary,
         help_runner=v1_help_runner,
     ))

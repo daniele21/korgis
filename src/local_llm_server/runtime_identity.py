@@ -34,6 +34,7 @@ _ALLOWED_CONFIG_KEYS = frozenset({
     "llama_server_load_mode",
     "llama_server_lazy_mode",
     "llama_server_expert_placement",
+    "llama_server_repack_mode",
     "llama_server_fit",
     "llama_server_fit_target_mib",
     "llama_server_fit_ctx",
