@@ -13,6 +13,7 @@ on:
       - "scripts/native/qwen4_cache_pread.patch"
       - "scripts/native/qwen4_cache_bounds.patch"
       - "scripts/native/qwen4_file_only.patch"
+      - "tests/native/qwen4_file_only_smoke.cpp"
       - "scripts/native/expert_range_reader.h"
       - "scripts/apply_qwen4_cache_pread_candidate.sh"
       - "src/local_llm_server/qwen4_fit_probe.py"
@@ -179,7 +180,7 @@ jobs:
           path: upstream
           persist-credentials: false
           submodules: recursive
-      - name: Apply exact-source candidate and build core library
+      - name: Apply exact-source candidate, build and run synthetic mmap test
         shell: bash
         run: |
           set -euo pipefail
@@ -191,10 +192,17 @@ jobs:
             BACKEND_FLAGS+=(-DGGML_METAL=OFF)
           fi
           bash scripts/apply_qwen4_cache_pread_candidate.sh "$PWD/upstream"
+          cp tests/native/qwen4_file_only_smoke.cpp upstream/src/korgis-file-only-smoke.cpp
+          cat >> upstream/src/CMakeLists.txt <<'CMAKE'
+          add_executable(korgis-file-only-smoke korgis-file-only-smoke.cpp)
+          target_link_libraries(korgis-file-only-smoke PRIVATE llama)
+          target_compile_features(korgis-file-only-smoke PRIVATE cxx_std_17)
+          CMAKE
           cmake -S upstream -B "$RUNNER_TEMP/qwen-cache-pread" \
             -DCMAKE_BUILD_TYPE=Release -DLLAMA_BUILD_TESTS=OFF \
             -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_IS_DEV=OFF \
             -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF \
-            "${BACKEND_FLAGS[@]}"
-          cmake --build "$RUNNER_TEMP/qwen-cache-pread" --target llama --parallel 3
-          echo "Candidate core compile only; no serving binary, model or hardware claim."
+            -DBUILD_SHARED_LIBS=OFF "${BACKEND_FLAGS[@]}"
+          cmake --build "$RUNNER_TEMP/qwen-cache-pread" --target korgis-file-only-smoke --parallel 3
+          "$RUNNER_TEMP/qwen-cache-pread/bin/korgis-file-only-smoke" "$RUNNER_TEMP"
+          echo "Candidate core and synthetic mmap/pread proof only; no GGUF inference or hardware safety claim."
