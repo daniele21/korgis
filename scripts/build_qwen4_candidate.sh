@@ -18,7 +18,7 @@ PIN=1579b02545274244eb159d204218d8dfab37baf0
   echo "Candidate destination already exists; refusing overwrite" >&2
   exit 1
 }
-git -C "$ROOT" diff --quiet HEAD -- scripts/native scripts/apply_qwen4_cache_pread_candidate.sh scripts/build_qwen4_candidate.sh tests/native/qwen4_file_only_smoke.cpp
+git -C "$ROOT" diff --quiet HEAD -- scripts/native scripts/apply_qwen4_cache_pread_candidate.sh scripts/build_qwen4_candidate.sh tests/native/qwen4_file_only_smoke.cpp tests/native/expert_range_reader_test.cpp
 KORGIS_SHA="$(git -C "$ROOT" rev-parse HEAD)"
 KORGIS_TREE="$(git -C "$ROOT" rev-parse 'HEAD^{tree}')"
 BACKEND_FLAGS=(-DGGML_NATIVE=OFF)
@@ -27,7 +27,7 @@ case "$(uname -s):$(uname -m)" in
   Linux:*) BACKEND=cpu; BACKEND_FLAGS+=(-DGGML_METAL=OFF) ;;
   *) echo "Unsupported candidate build host" >&2; exit 1 ;;
 esac
-for tool in git cmake python3; do command -v "$tool" >/dev/null; done
+for tool in git cmake python3 c++; do command -v "$tool" >/dev/null; done
 mkdir -p "$(dirname "$DEST")"
 LOCK="$DEST.lock"
 mkdir "$LOCK" || { echo "Candidate build destination is locked" >&2; exit 1; }
@@ -44,6 +44,7 @@ trap 'exit 143' TERM
 SCRATCH="$(mktemp -d)"
 STAGE="$(mktemp -d "$(dirname "$DEST")/.qwen-candidate.XXXXXXXX")"
 
+python3 "$DIR/native/run_expert_reader_smoke.py"
 bash "$DIR/apply_qwen4_cache_pread_candidate.sh" "$SOURCE"
 cp "$ROOT/tests/native/qwen4_file_only_smoke.cpp" "$SOURCE/src/korgis-file-only-smoke.cpp"
 cat >> "$SOURCE/src/CMakeLists.txt" <<'CMAKE'
