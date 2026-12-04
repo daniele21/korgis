@@ -5,6 +5,7 @@
 #include "ggml.h"
 #include "ggml-backend.h"
 #include "ggml-cpu.h"
+#include "ggml-cpp.h"
 #include "korgis-expert-read-pipeline.h"
 #include "korgis-expert-prefill-budget.h"
 #include <atomic>
@@ -221,6 +222,160 @@ static void routed_equivalence(const char * root) {
         }
     }
     std::puts("PASS: synthetic F32 CPU compact waves and original-order weighted reduction");
+
+    // Exercise the real GGML scheduler's host-weight copy boundary with
+    // shared device banks and independently copied maps. This is a scheduler
+    // oracle, not a loaded Qwen model or a representative-device benchmark.
+    auto * device = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
+    if (!device) device = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU);
+    if (!device) {
+        std::puts("SKIP: compact wave scheduler device unavailable (CPU oracle passed)");
+        return;
+    }
+    ggml_backend_ptr gpu(ggml_backend_dev_init(device, nullptr));
+    ggml_backend_ptr cpu(ggml_backend_cpu_init());
+    require(gpu && cpu, "scheduler oracle backend init");
+    require(!ggml_backend_supports_buft(gpu.get(), ggml_backend_cpu_buffer_type()),
+            "scheduler oracle requires independent host map copies");
+    ggml_context_ptr map_ctx(ggml_init({1024*1024, nullptr, true}));
+    ggml_context_ptr bank_ctx(ggml_init({1024*1024, nullptr, true}));
+    ggml_context_ptr graph_ctx(ggml_init({2*1024*1024, nullptr, true}));
+    require(map_ctx && bank_ctx && graph_ctx, "scheduler oracle contexts");
+    struct wave_state {
+        int fd;
+        size_t stride;
+        size_t tensor_bytes;
+        uint32_t experts;
+        uint32_t slots;
+        std::array<ggml_tensor *, 2> maps{};
+        std::array<ggml_tensor *, 3> banks{};
+        std::vector<int32_t> expected_ids;
+        size_t copies = 0;
+        size_t reads = 0;
+    } state{file.fd, stride, tensor_bytes, experts, 2, {}, {}, {}, 0, 0};
+
+    for (auto & map : state.maps) {
+        map = ggml_new_tensor_2d(map_ctx.get(), GGML_TYPE_I32, 1, experts);
+    }
+    for (auto & bank : state.banks) {
+        bank = ggml_new_tensor_3d(bank_ctx.get(), GGML_TYPE_F32, width, width, state.slots);
+    }
+    ggml_backend_buffer_ptr maps_buffer(ggml_backend_alloc_ctx_tensors(map_ctx.get(), cpu.get()));
+    ggml_backend_buffer_ptr bank_buffer(ggml_backend_alloc_ctx_tensors(bank_ctx.get(), gpu.get()));
+    require(maps_buffer && bank_buffer, "scheduler oracle weights allocation");
+    ggml_backend_buffer_set_usage(maps_buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+    ggml_backend_buffer_set_usage(bank_buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+    ggml_backend_buffer_clear(maps_buffer.get(), 0xff);
+
+    ggml_backend_t backends[] = {gpu.get(), cpu.get()};
+    ggml_backend_sched_ptr sched(ggml_backend_sched_new(backends, nullptr, 2, 1024, false, false));
+    require(sched != nullptr, "scheduler oracle allocation");
+    ggml_backend_sched_set_copy_callback(sched.get(),
+        [](ggml_backend_t backend, const ggml_tensor * src, ggml_tensor * dst,
+                ggml_cgraph * split, void * data) -> bool {
+            auto & st = *static_cast<wave_state *>(data);
+            const auto found = std::find(st.maps.begin(), st.maps.end(), src);
+            if (found == st.maps.end()) return false;
+            const size_t wave = static_cast<size_t>(found - st.maps.begin());
+            require(wave == st.copies, "scheduler wave copy order");
+            const ggml_tensor * lookup = nullptr;
+            int lookups = 0;
+            for (int i = 0; i < ggml_graph_n_nodes(split); ++i) {
+                const auto * node = ggml_graph_node(split, i);
+                if (node->op == GGML_OP_GET_ROWS) {
+                    ++lookups;
+                    if (node->src[0] == dst) lookup = node;
+                }
+            }
+            require(lookup && lookups == 1, "wave copies combined in one split");
+            auto * ids = lookup->src[1];
+            std::vector<int32_t> selected_ids(ggml_nelements(ids));
+            ggml_backend_tensor_get_async(backend, ids, selected_ids.data(), 0, ggml_nbytes(ids));
+            // Finish all prior bank consumers before changing their contents.
+            ggml_backend_synchronize(backend);
+            require(selected_ids == st.expected_ids, "scheduler route snapshot changed");
+            const auto waves = korgis::ssd::plan_expert_waves(selected_ids, st.experts, st.slots);
+            require(waves.size() <= st.maps.size(), "scheduler wave capacity");
+            std::vector<int32_t> map(st.experts, -1);
+            if (wave < waves.size()) {
+                const auto & chosen = waves[wave].experts;
+                std::vector<uint8_t> staging(st.stride);
+                for (size_t slot = 0; slot < chosen.size(); ++slot) {
+                    map[chosen[slot]] = static_cast<int32_t>(slot);
+                    for (size_t projection = 0; projection < st.banks.size(); ++projection) {
+                        auto result = korgis::ssd::read_expert(&st.fd, 1, 0,
+                            projection*st.tensor_bytes, st.tensor_bytes, st.stride,
+                            chosen[slot], staging.data(), staging.size());
+                        require(result.status == korgis::ssd::read_status::ok &&
+                                result.bytes == st.stride, "scheduler selected read");
+                        ggml_backend_tensor_set_async(backend, st.banks[projection],
+                            staging.data(), slot*st.stride, st.stride);
+                        ggml_backend_synchronize(backend);
+                        ++st.reads;
+                    }
+                }
+            }
+            ggml_backend_tensor_set_async(backend, dst, map.data(), 0, ggml_nbytes(dst));
+            ggml_backend_synchronize(backend);
+            ++st.copies;
+            return true;
+        }, &state);
+
+    auto * input = ggml_new_tensor_3d(graph_ctx.get(), GGML_TYPE_F32, width, 1, tokens);
+    auto * selected_ids = ggml_new_tensor_2d(graph_ctx.get(), GGML_TYPE_I32, selected, tokens);
+    ggml_set_input(input);
+    ggml_set_input(selected_ids);
+    ggml_backend_sched_set_tensor_backend(sched.get(), input, gpu.get());
+    ggml_backend_sched_set_tensor_backend(sched.get(), selected_ids, gpu.get());
+    auto * flat_ids = ggml_reshape_1d(graph_ctx.get(), selected_ids, selected*tokens);
+    auto * graph = ggml_new_graph(graph_ctx.get());
+    std::array<ggml_tensor *, 2> outputs{};
+    auto pin = [&](ggml_tensor * node) {
+        require(ggml_backend_supports_op(gpu.get(), node), "scheduler oracle unsupported op");
+        ggml_backend_sched_set_tensor_backend(sched.get(), node, gpu.get());
+        return node;
+    };
+    for (size_t wave = 0; wave < outputs.size(); ++wave) {
+        auto * lookup = pin(ggml_get_rows(graph_ctx.get(), state.maps[wave], flat_ids));
+        ggml_build_forward_expand(graph, lookup);
+        auto * ids = ggml_reshape_2d(graph_ctx.get(), lookup, selected, tokens);
+        auto * gate = pin(ggml_mul_mat_id(graph_ctx.get(), state.banks[0], input, ids));
+        auto * up = pin(ggml_mul_mat_id(graph_ctx.get(), state.banks[1], input, ids));
+        auto * mid = pin(ggml_swiglu_split(graph_ctx.get(), gate, up));
+        outputs[wave] = pin(ggml_mul_mat_id(graph_ctx.get(), state.banks[2], mid, ids));
+        ggml_build_forward_expand(graph, outputs[wave]);
+    }
+    auto * result = pin(ggml_add(graph_ctx.get(), outputs[0], outputs[1]));
+    ggml_set_output(result);
+    ggml_build_forward_expand(graph, result);
+    require(ggml_backend_sched_alloc_graph(sched.get(), graph), "scheduler oracle graph allocation");
+    std::vector<float> input_data(width*tokens);
+    for (int i = 0; i < width*tokens; ++i) input_data[i] = float(i%11 - 5)/32.0f;
+
+    // Reuse the same graph with overflow and then a completely masked
+    // second wave. Verify actual copy order and no reads on the empty wave.
+    for (const auto & route_ids : std::vector<std::vector<int32_t>>{
+            routes, {7, 1, 1, 7, 1, 7}, routes}) {
+        state.expected_ids = route_ids;
+        state.copies = state.reads = 0;
+        ggml_backend_tensor_set(input, input_data.data(), 0, ggml_nbytes(input));
+        ggml_backend_tensor_set(selected_ids, route_ids.data(), 0, ggml_nbytes(selected_ids));
+        require(ggml_backend_sched_graph_compute(sched.get(), graph) == GGML_STATUS_SUCCESS,
+                "scheduler wave compute");
+        const auto expected = compute({}, route_ids);
+        std::vector<float> actual(expected.size());
+        ggml_backend_tensor_get(result, actual.data(), 0, ggml_nbytes(result));
+        auto unique_ids = route_ids;
+        std::sort(unique_ids.begin(), unique_ids.end());
+        unique_ids.erase(std::unique(unique_ids.begin(), unique_ids.end()), unique_ids.end());
+        require(state.copies == 2 && state.reads == 3*unique_ids.size(), "scheduler read/copy count");
+        for (size_t i = 0; i < actual.size(); ++i) {
+            require(std::isfinite(actual[i]) && std::abs(actual[i]-expected[i]) <= 2e-5f,
+                    "scheduler shared bank equivalence");
+        }
+    }
+    std::puts("PASS: synthetic GPU scheduler copy order, shared bank reuse and empty wave");
+
 }
 
 // Same GGML gather used by Qwen's PLE graph, with duplicate/out-of-order
