@@ -21,7 +21,7 @@ def _s(text):
     return struct.pack("<Q", len(raw)) + raw
 
 
-def _part(path, index, entries, *, count=3, rows=8):
+def _part(path, index, entries, *, count=3, rows=8, layers=1):
     kv = [
         ("general.architecture", 8, _s("qwen4exp")),
         ("split.no", 2, struct.pack("<H", index)),
@@ -29,7 +29,7 @@ def _part(path, index, entries, *, count=3, rows=8):
         ("split.tensors.count", 5, struct.pack("<i", count)),
         ("qwen4exp.expert_count", 4, struct.pack("<I", 8)),
         ("qwen4exp.expert_used_count", 4, struct.pack("<I", 2)),
-        ("qwen4exp.block_count", 4, struct.pack("<I", 1)),
+        ("qwen4exp.block_count", 4, struct.pack("<I", layers)),
     ]
     header = b"GGUF" + struct.pack("<IQQ", 3, len(entries), len(kv))
     for key, kind, value in kv:
@@ -200,6 +200,10 @@ def test_streaming_ranges_across_shards(tmp_path, fused):
     _part(second, 1, ["blk.0.ffn_down_exps.weight"], count=count)
     result = inventory(first)["inventory"]["streaming_layout"]
     assert result["all_detected_routed_groups_complete"]
+    assert result["maximum_expert_tensor_bytes"] == (2048 if fused else 1024)
+    assert result["maximum_active_layer_payload_bytes"] == 6144
+    assert result["shared_bank_weight_only_floor_bytes"] == 6144
+    assert result["detected_tensor_layout_count"] == 1
     layer = result["layers"][0]
     assert layer["layout"] == ("fused" if fused else "separate")
     down = layer["ranges"]["down"]
@@ -223,4 +227,22 @@ def test_incomplete_stream_layout_is_not_qualified(tmp_path):
     report = inventory(first)
     assert report["status"] == "described"
     assert not report["inventory"]["streaming_layout"]["all_detected_routed_groups_complete"]
+    assert report["inventory"]["streaming_layout"]["shared_bank_weight_only_floor_bytes"] is None
+    assert not report["load_authorized"]
+
+
+def test_shared_bank_floor_counts_layouts_not_layers(tmp_path):
+    first = tmp_path / "private-00001-of-00002.gguf"
+    second = tmp_path / "private-00002-of-00002.gguf"
+    _part(first, 0, ["per_layer_token_embd.weight",
+                     "blk.0.ffn_gate_exps.weight", "blk.0.ffn_up_exps.weight",
+                     "blk.0.ffn_down_exps.weight"], count=7, layers=2)
+    _part(second, 1, ["blk.1.ffn_gate_exps.weight", "blk.1.ffn_up_exps.weight",
+                      "blk.1.ffn_down_exps.weight"], count=7, layers=2)
+    report = inventory(first)
+    layout = report["inventory"]["streaming_layout"]
+    assert layout["detected_tensor_layout_count"] == 1
+    assert layout["shared_bank_weight_only_floor_bytes"] == 6144
+    assert layout["minimum_active_per_detected_layer_payload_bytes"] == 12288
+    assert not report["resident_discount_applied"]
     assert not report["load_authorized"]

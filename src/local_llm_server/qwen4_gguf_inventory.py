@@ -84,6 +84,18 @@ def inventory(path: Path, *, hash_bundle: bool = False) -> dict:
                 "layer": layer, "layout": layout, "ranges": roles,
                 "one_expert_payload_bytes": routed_by_layer[layer] // experts,
             })
+        # Shared banks can reuse slots across same-layout layers. This is a
+        # weight-only floor, not the native allocation (scales, alignment,
+        # device placement, extra slots and context buffers are excluded).
+        layout_slots = {}
+        complete = all(row["layout"] != "unsupported" for row in stream_layers)
+        if complete:
+            for row in stream_layers:
+                signature = tuple(
+                    (role, tuple(spec["dims"]), spec["ggml_type"], spec["expert_stride_bytes"])
+                    for role, spec in sorted(row["ranges"].items())
+                )
+                layout_slots[signature] = row["one_expert_payload_bytes"]
         scenarios = []
         for mode in ("off", "auto", "on"):
             lazy = ple_bytes if mode == "on" or (mode == "auto" and ple_bytes > 4 * _GIB) else 0
@@ -107,8 +119,18 @@ def inventory(path: Path, *, hash_bundle: bool = False) -> dict:
             "lazy_scenarios": scenarios,
             "streaming_layout": {
                 "source": "metadata_only_not_backend_qualification",
-                "all_detected_routed_groups_complete": all(
-                    row["layout"] != "unsupported" for row in stream_layers),
+                "all_detected_routed_groups_complete": complete,
+                "maximum_expert_tensor_bytes": max(
+                    spec["expert_stride_bytes"] for row in stream_layers
+                    for spec in row["ranges"].values()
+                ),
+                "maximum_active_layer_payload_bytes": active * max(
+                    row["one_expert_payload_bytes"] for row in stream_layers
+                ) if complete else None,
+                "shared_bank_weight_only_floor_bytes": (
+                    active * sum(layout_slots.values()) if complete else None
+                ),
+                "detected_tensor_layout_count": len(layout_slots) if complete else None,
                 "layers": stream_layers,
                 "one_expert_per_detected_layer_payload_bytes": routed // experts,
                 "minimum_active_per_detected_layer_payload_bytes": active * (routed // experts),

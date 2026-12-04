@@ -1,4 +1,4 @@
-// Experimental POSIX expert-range reader; not linked into serving yet.
+// Experimental POSIX expert-range reader; used by the isolated native candidate.
 // Caller owns descriptors and staging, and publishes only a successful read.
 #pragma once
 
@@ -21,11 +21,14 @@ struct read_result {
 
 // The descriptor table is in verified GGUF shard order. Offsets are absolute.
 // No allocation, shared seek position, silent padding or fallback full read.
-inline read_result read_expert(const int * shards, std::size_t shard_count,
+namespace detail {
+// Injectable syscall boundary for deterministic interrupted/partial-read tests.
+template <class ReadAt>
+inline read_result read_expert_with(const int * shards, std::size_t shard_count,
                                std::size_t shard, std::uint64_t tensor_offset,
                                std::uint64_t tensor_bytes, std::uint64_t stride,
                                std::uint64_t expert, void * staging,
-                               std::size_t capacity) noexcept {
+                               std::size_t capacity, ReadAt read_at) noexcept {
     constexpr auto max_offset = static_cast<std::uint64_t>(
         std::numeric_limits<off_t>::max());
     if (!shards || shard >= shard_count || !staging || !stride ||
@@ -48,12 +51,12 @@ inline read_result read_expert(const int * shards, std::size_t shard_count,
     while (done < stride) {
         const auto count = std::min<std::uint64_t>(stride - done,
             static_cast<std::uint64_t>(std::numeric_limits<ssize_t>::max()));
-        const auto n = pread(fd, dst + done, static_cast<std::size_t>(count),
+        const auto n = read_at(fd, dst + done, static_cast<std::size_t>(count),
                              static_cast<off_t>(offset + done));
         if (n < 0 && errno == EINTR) {
             continue;
         }
-        if (n < 0) {
+        if (n < 0 || static_cast<std::uint64_t>(n) > count) {
             return {read_status::io_error, done};
         }
         if (n == 0) {
@@ -62,6 +65,17 @@ inline read_result read_expert(const int * shards, std::size_t shard_count,
         done += static_cast<std::size_t>(n);
     }
     return {read_status::ok, done};
+}
+
+} // namespace detail
+
+inline read_result read_expert(const int * shards, std::size_t shard_count,
+                               std::size_t shard, std::uint64_t tensor_offset,
+                               std::uint64_t tensor_bytes, std::uint64_t stride,
+                               std::uint64_t expert, void * staging,
+                               std::size_t capacity) noexcept {
+    return detail::read_expert_with(shards, shard_count, shard, tensor_offset,
+        tensor_bytes, stride, expert, staging, capacity, ::pread);
 }
 
 } // namespace korgis::ssd

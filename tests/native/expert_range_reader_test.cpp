@@ -43,6 +43,35 @@ int main(int argc, char ** argv) {
     reject(0, 4, 7, 4, 0, 4);
     reject(0, 4, 12, 4, 0, 4);
     reject(0, std::numeric_limits<std::uint64_t>::max(), 8, 4, 0, 4);
+    // Real descriptor and deterministic injected read interruptions/short reads.
+    int calls = 0;
+    auto interrupted = [&](int fd, void * dst, std::size_t size, off_t offset) -> ssize_t {
+        ++calls;
+        if (calls == 1) {
+            errno = EINTR;
+            return -1;
+        }
+        assert(offset == (calls == 2 ? 8 : 10));
+        return ::pread(fd, dst, std::min<std::size_t>(size, 2), offset);
+    };
+    auto r = korgis::ssd::detail::read_expert_with(
+        fds, 2, 0, 4, 8, 4, 1, out.data(), 4, interrupted);
+    assert(r.status == read_status::ok && r.bytes == 4 && calls == 3);
+    for (auto v : out) assert(v == 'b');
+
+    for (const bool eof : {true, false}) {
+        calls = 0;
+        auto incomplete = [&](int fd, void * dst, std::size_t size, off_t offset) -> ssize_t {
+            if (++calls == 1) return ::pread(fd, dst, std::min<std::size_t>(size, 2), offset);
+            assert(offset == 10);
+            errno = EIO;
+            return eof ? 0 : -1;
+        };
+        r = korgis::ssd::detail::read_expert_with(
+            fds, 2, 0, 4, 8, 4, 1, out.data(), 4, incomplete);
+        assert(r.status == (eof ? read_status::short_read : read_status::io_error));
+        assert(r.bytes == 2 && calls == 2);
+    }
     close(fds[0]);
     assert(read_expert(fds, 2, 0, 4, 8, 4, 0, out.data(), 4).status == read_status::io_error);
     close(fds[1]);
