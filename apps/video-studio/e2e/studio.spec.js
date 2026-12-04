@@ -10,7 +10,7 @@ async function mockApi(page,reference=false){
     let data;
     if(p.endsWith('/runtime/start')){
       const payload=route.request().postDataJSON();calls.push(payload);
-      runtime={...runtime,owned:true,status:'listening',startup_plan:{profile:payload.profile,backend_budget_gib:payload.force_low_memory?(payload.budget_gib??8):22,force_low_memory:!!payload.force_low_memory,prefetch:payload.prefetch,extended_flash_attention:!!payload.extended_flash_attention,vae_direct_convolution:!!payload.vae_direct_convolution,placement:{diffusion:'auto',te:'auto',vae:'auto'}}};data=runtime;
+      runtime={...runtime,owned:true,status:'listening',startup_plan:{profile:payload.profile,backend_budget_gib:payload.force_low_memory?(payload.budget_gib??8):22,force_low_memory:!!payload.force_low_memory,prefetch:payload.prefetch,extended_flash_attention:!!payload.extended_flash_attention,vae_direct_convolution:!!payload.vae_direct_convolution,text_encoder:payload.text_encoder||'bf16',placement:{diffusion:'auto',te:'auto',vae:'auto'}}};data=runtime;
     }else if(p.endsWith('/benchmarks')&&m==='POST'){
       const payload=route.request().postDataJSON();calls.push(payload);
       const suite={id:'b'.repeat(32),created:Date.now(),source_job_id:payload.source_job_id,status:'pending',cases:payload.cases.map(config=>({config,status:'pending',job_id:null}))};suites=[suite];data=suite;
@@ -174,4 +174,33 @@ test('disabled startup explains an external listener even in the forced-start di
   await page.getByText('Start despite low memory',{exact:true}).click();
   await expect(page.locator('#force-blocker')).toContainText('Another process is listening');
   await expect(page.getByRole('button',{name:'Start anyway'})).toBeDisabled();
+});
+
+test('quantized encoder selection survives forced startup',async({page})=>{
+  const calls=await mockApi(page);
+  await page.goto('/');
+  await expect(page.getByRole('button',{name:'Start runtime'})).toBeEnabled();
+  await page.getByRole('button',{name:'Runtime settings'}).click();
+  await page.getByLabel('Text encoder',{exact:true}).selectOption('q8_0');
+  await page.getByText('Start despite low memory',{exact:true}).click();
+  page.once('dialog',dialog=>dialog.accept());
+  await page.getByRole('button',{name:'Start anyway'}).click();
+  await expect(page.locator('#runtime-summary')).toContainText('encoder Q8_0');
+  expect(calls.at(-1)).toMatchObject({text_encoder:'q8_0',force_low_memory:true});
+});
+
+test('frontier preset submits different workloads with a selected encoder',async({page})=>{
+  const calls=await mockApi(page,true);
+  await page.goto('/');
+  await expect(page.getByRole('button',{name:'Start runtime'})).toBeEnabled();
+  await page.getByRole('button',{name:'Performance Lab'}).click();
+  await page.locator('#lab-preset').selectOption('frontier');
+  await page.getByText('Review or customize trials',{exact:true}).click();
+  await expect(page.getByLabel('Trial workload')).toHaveCount(3);
+  await expect(page.getByRole('button',{name:'Run benchmark'})).toBeEnabled();
+  await page.getByRole('button',{name:'Run benchmark'}).click();
+  await expect(page.locator('#lab-status')).toContainText('pending');
+  expect(calls.at(-1).cases.map(c=>[c.text_encoder,c.workload])).toEqual([
+    ['q8_0','fast_draft'],['q8_0','long_clip'],['q8_0','higher_resolution'],
+  ]);
 });
