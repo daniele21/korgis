@@ -41,6 +41,8 @@ static int measure(const char * path, uint32_t n_ctx, uint32_t cache_mib) {
             llama_model_n_devices(model.get()) != 1) {
         throw std::runtime_error("unsupported diagnostic model/device");
     }
+    size_t metal_free = 0, metal_total = 0;
+    ggml_backend_dev_memory(llama_model_get_device(model.get(), 0), &metal_free, &metal_total);
     auto c = llama_context_default_params();
     c.n_ctx = n_ctx;
     c.n_batch = 32;
@@ -87,6 +89,8 @@ static int measure(const char * path, uint32_t n_ctx, uint32_t cache_mib) {
               << ",\"kv_recurrent_estimate_bytes\":" << kv_bytes
               << ",\"moe_cache_and_staging_estimate_bytes\":" << moe_bytes
               << ",\"compute_buffer_estimate_bytes\":" << compute_bytes
+              << ",\"device_available_bytes\":" << metal_free
+              << ",\"device_recommended_bytes\":" << metal_total
               << "}\n";
     return 0;
 }
