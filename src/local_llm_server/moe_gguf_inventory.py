@@ -11,95 +11,19 @@ import json
 import os
 import re
 import stat
-import struct
-from math import prod
 from pathlib import Path
 from typing import BinaryIO
 
+from .gguf_metadata import InventoryError, parse_header
+
 _GIB = 1024**3
-_MAX_HEADER = 128 * 1024**2
-_MAX_ENTRIES = 100_000
-_MAX_ARRAY = 2_000_000
-_MAX_STRING = 1024**2
 _MAX_LAYERS = 512
-# GGML block size and serialized bytes for the initial Q4_K_M pilot.
-# Pinned llama.cpp 1248fd8, gguf-py/gguf/constants.py, GGML_QUANT_SIZES.
-_QUANT = {0: (1, 4), 1: (1, 2), 2: (32, 18), 3: (32, 20),
-          6: (32, 22), 7: (32, 24), 8: (32, 34),
-          10: (256, 84), 11: (256, 110), 12: (256, 144),
-          13: (256, 176), 14: (256, 210), 30: (1, 2)}
-_SCALARS = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i",
-            6: "f", 7: "?", 10: "Q", 11: "q", 12: "d"}
 _METADATA_KEYS = {"general.architecture", "general.alignment", "split.count",
                   "split.no", "olmoe.expert_count", "olmoe.expert_used_count",
                   "olmoe.block_count", "olmoe.embedding_length",
                   "olmoe.feed_forward_length"}
 _EXPERT = re.compile(r"blk\.(\d{1,4})\.ffn_(gate|up|down)_exps\.weight")
 _OTHER_EXPERT = re.compile(r"blk\.\d{1,4}\.ffn_.*_exps\.weight")
-
-
-class InventoryError(ValueError):
-    """Bounded reason code; never contains an artifact path or raw metadata."""
-
-
-class _Header:
-    def __init__(self, stream: BinaryIO, file_bytes: int):
-        self.stream = stream
-        self.limit = min(file_bytes, _MAX_HEADER)
-
-    def _bound(self, size: int) -> None:
-        if size < 0 or self.stream.tell() + size > self.limit:
-            raise InventoryError("header_truncated_or_limit_exceeded")
-
-    def read(self, size: int) -> bytes:
-        self._bound(size)
-        data = self.stream.read(size)
-        if len(data) != size:
-            raise InventoryError("header_truncated_or_limit_exceeded")
-        return data
-
-    def skip(self, size: int) -> None:
-        self._bound(size)
-        self.stream.seek(size, os.SEEK_CUR)
-
-    def number(self, fmt: str):
-        return struct.unpack("<" + fmt, self.read(struct.calcsize("<" + fmt)))[0]
-
-    def string(self, retain: bool = True):
-        size = self.number("Q")
-        if size > _MAX_STRING:
-            raise InventoryError("string_limit_exceeded")
-        if not retain:
-            self.skip(size)
-            return None
-        try:
-            return self.read(size).decode("utf-8")
-        except UnicodeDecodeError as exc:
-            raise InventoryError("invalid_metadata_encoding") from exc
-
-    def value(self, kind: int, retain: bool = False):
-        if kind in _SCALARS:
-            if retain:
-                return self.number(_SCALARS[kind])
-            self.skip(struct.calcsize("<" + _SCALARS[kind]))
-        elif kind == 8:
-            return self.string(retain)
-        elif kind == 9:
-            if retain:
-                raise InventoryError("invalid_required_metadata_type")
-            item_kind, count = self.number("I"), self.number("Q")
-            if count > _MAX_ARRAY:
-                raise InventoryError("array_limit_exceeded")
-            if item_kind in _SCALARS:
-                self.skip(count * struct.calcsize("<" + _SCALARS[item_kind]))
-            elif item_kind == 8:
-                for _ in range(count):
-                    self.string(False)
-            else:
-                raise InventoryError("unsupported_metadata_type")
-        else:
-            raise InventoryError("unsupported_metadata_type")
-        return None
 
 
 def _positive(metadata: dict, key: str, maximum: int) -> int:
@@ -110,27 +34,9 @@ def _positive(metadata: dict, key: str, maximum: int) -> int:
 
 
 def _parse(stream: BinaryIO, file_bytes: int, cache_gib: tuple[int, ...]) -> dict:
-    header = _Header(stream, file_bytes)
-    if header.read(4) != b"GGUF" or header.number("I") != 3:
-        raise InventoryError("unsupported_gguf_format")
-    tensor_count, metadata_count = header.number("Q"), header.number("Q")
-    if not 0 < tensor_count <= _MAX_ENTRIES or metadata_count > _MAX_ENTRIES:
-        raise InventoryError("entry_limit_exceeded")
-
-    metadata: dict = {}
-    seen_keys: set[str] = set()
-    for _ in range(metadata_count):
-        key, kind = header.string(), header.number("I")
-        if key in seen_keys:
-            raise InventoryError("duplicate_metadata_key")
-        seen_keys.add(key)
-        if key in _METADATA_KEYS:
-            if kind not in ({8} if key == "general.architecture" else {0, 2, 4, 10}):
-                raise InventoryError("invalid_required_metadata_type")
-            metadata[key] = header.value(kind, True)
-        else:
-            header.value(kind)
-
+    parsed = parse_header(stream, file_bytes, _METADATA_KEYS)
+    metadata = parsed.metadata
+    tensor_count = len(parsed.tensors)
     if metadata.get("general.architecture") != "olmoe":
         raise InventoryError("unsupported_architecture")
     if metadata.get("split.count", 1) != 1 or metadata.get("split.no", 0) != 0:
@@ -140,35 +46,11 @@ def _parse(stream: BinaryIO, file_bytes: int, cache_gib: tuple[int, ...]) -> dic
     layers = _positive(metadata, "olmoe.block_count", _MAX_LAYERS)
     embedding = _positive(metadata, "olmoe.embedding_length", 1_000_000)
     ff = _positive(metadata, "olmoe.feed_forward_length", 1_000_000)
-    alignment = metadata.get("general.alignment", 32)
-    if type(alignment) is not int or not 1 <= alignment <= 4096 or alignment & (alignment - 1):
-        raise InventoryError("invalid_alignment")
-
-    spans: list[tuple[int, int]] = []
-    names: set[str] = set()
     layer_bytes = [0] * layers
     layer_roles: list[set[str]] = [set() for _ in range(layers)]
-    total = 0
-    for _ in range(tensor_count):
-        name, ndim = header.string(), header.number("I")
-        if name in names:
-            raise InventoryError("duplicate_tensor_name")
-        names.add(name)
-        if not 1 <= ndim <= 4:
-            raise InventoryError("invalid_tensor_shape")
-        dims = tuple(header.number("Q") for _ in range(ndim))
-        kind, offset = header.number("I"), header.number("Q")
-        if kind not in _QUANT:
-            raise InventoryError("unsupported_tensor_quantization")
-        block, block_bytes = _QUANT[kind]
-        if not all(dims) or dims[0] % block:
-            raise InventoryError("invalid_tensor_shape")
-        nbytes = (dims[0] // block) * prod(dims[1:]) * block_bytes
-        if offset % alignment or offset + nbytes > file_bytes:
-            raise InventoryError("invalid_tensor_span")
-        spans.append((offset, offset + nbytes))
-        total += nbytes
-
+    total = sum(t.nbytes for t in parsed.tensors)
+    for tensor in parsed.tensors:
+        name, dims, nbytes = tensor.name, tensor.dims, tensor.nbytes
         match = _EXPERT.fullmatch(name)
         if match:
             layer, role = int(match[1]), match[2]
@@ -183,13 +65,6 @@ def _parse(stream: BinaryIO, file_bytes: int, cache_gib: tuple[int, ...]) -> dic
 
     if any(roles != {"gate", "up", "down"} for roles in layer_roles):
         raise InventoryError("incomplete_routed_expert_layout")
-    data_start = (stream.tell() + alignment - 1) // alignment * alignment
-    end = 0
-    for start, stop in sorted(spans):
-        if start < end or data_start + stop > file_bytes:
-            raise InventoryError("overlapping_or_truncated_tensor_payload")
-        end = stop
-
     routed = sum(layer_bytes)
     per_slot = routed // experts
     non_routed = total - routed
