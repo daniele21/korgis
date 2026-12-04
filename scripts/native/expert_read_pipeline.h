@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <future>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -47,41 +48,49 @@ class read_pipeline {
 public:
     static constexpr std::size_t budget = 64ull * 1024 * 1024;
 
-    explicit read_pipeline(std::size_t largest_stride) {
-        if (!largest_stride || largest_stride > budget) {
-            throw std::invalid_argument("expert exceeds staging budget");
+    static constexpr std::size_t max_workers = 4;
+
+    explicit read_pipeline(std::size_t largest_stride, std::size_t requested_workers = 1) {
+        if (!largest_stride || largest_stride > budget || !requested_workers ||
+                requested_workers > max_workers) {
+            throw std::invalid_argument("invalid SSD pipeline geometry");
         }
-        // Two slabs whenever one expert fits within half the budget.
-        // Aggregate allocation never exceeds 64 MiB.
-        slots_ = largest_stride <= budget / 2 ? 2 : 1;
+        // Reserve one slab for the upload caller and one per reader, within
+        // the SAME aggregate staging ceiling. Large experts reduce concurrency.
+        slots_ = std::min(requested_workers + 1, budget / largest_stride);
         slab_ = std::max(largest_stride,
             std::min<std::size_t>(8ull * 1024 * 1024, largest_stride * 4));
         slab_ = std::min(slab_, budget / slots_);
+        buffers_.reserve(slots_);
         for (std::size_t i = 0; i < slots_; ++i) {
-            buffers_[i] = std::make_unique<std::uint8_t[]>(slab_);
+            buffers_.push_back(std::make_unique<std::uint8_t[]>(slab_));
         }
-        if (slots_ == 2) worker_ = std::thread([this] { work(); });
+        workers_.reserve(slots_ - 1);
+        try {
+            for (std::size_t i = 1; i < slots_; ++i) {
+                workers_.emplace_back([this] { work(); });
+            }
+        } catch (...) {
+            shutdown();
+            throw;
+        }
     }
 
     read_pipeline(const read_pipeline &) = delete;
     read_pipeline & operator=(const read_pipeline &) = delete;
 
-    ~read_pipeline() {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            stop_ = true;
-        }
-        ready_.notify_one();
-        if (worker_.joinable()) worker_.join();
-    }
+    ~read_pipeline() { shutdown(); }
 
     std::size_t capacity() const noexcept { return slab_; }
     std::size_t staging_bytes() const noexcept { return slab_ * slots_; }
     std::size_t slot_count() const noexcept { return slots_; }
+    std::size_t worker_count() const noexcept { return workers_.size(); }
 
     // upload must finish consuming its slab before returning (e.g. backend sync).
-    // Only the next planned chunk may be in flight, never speculative IDs.
-    // On failure the caller must discard the whole cache plan.
+    // Reads may run concurrently (the callback must be thread-safe).
+    // Only planned chunks are queued; uploads remain in original order.
+    // Single caller. On failure drain all reads before returning; the caller
+    // must discard the whole cache plan and partially populated banks.
     template <class Read, class Upload>
     bool run(const std::vector<expert_chunk> & chunks, Read read, Upload upload) {
         if (chunks.empty()) return true;
@@ -92,43 +101,63 @@ public:
             }
             return true;
         }
+        std::vector<std::future<bool>> pending(slots_);
+        auto drain = [&] {
+            for (auto & future : pending) if (future.valid()) future.wait();
+        };
         auto submit = [&](std::size_t i) {
-            std::packaged_task<bool()> task([&, i] {
-                return read(chunks[i], buffers_[i % 2].get(), slab_);
+            const auto slot = i % slots_;
+            std::packaged_task<bool()> task([&, i, slot] {
+                return read(chunks[i], buffers_[slot].get(), slab_);
             });
             auto future = task.get_future();
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                if (job_.valid()) throw std::logic_error("SSD pipeline already has a queued job");
-                job_ = std::move(task);
+                if (jobs_.size() >= slots_) throw std::logic_error("SSD queue capacity exceeded");
+                jobs_.push_back(std::move(task));
             }
+            pending[slot] = std::move(future);
             ready_.notify_one();
-            return future;
         };
 
-        auto pending = submit(0);
-        for (std::size_t i = 0; i < chunks.size(); ++i) {
-            if (!pending.get()) return false;
-            if (i + 1 < chunks.size()) pending = submit(i + 1);
-            try {
-                upload(chunks[i], buffers_[i % 2].get());
-            } catch (...) {
-                if (pending.valid()) pending.wait();
-                throw;
+        try {
+            for (std::size_t i = 0; i < std::min(slots_, chunks.size()); ++i) submit(i);
+            for (std::size_t i = 0; i < chunks.size(); ++i) {
+                const auto slot = i % slots_;
+                if (!pending[slot].get()) {
+                    drain();
+                    return false;
+                }
+                // The caller must finish consuming this slab before reuse.
+                upload(chunks[i], buffers_[slot].get());
+                if (i + slots_ < chunks.size()) submit(i + slots_);
             }
+        } catch (...) {
+            drain();
+            throw;
         }
         return true;
     }
 
 private:
+    void shutdown() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stop_ = true;
+        }
+        ready_.notify_all();
+        for (auto & worker : workers_) if (worker.joinable()) worker.join();
+    }
+
     void work() {
         for (;;) {
             std::packaged_task<bool()> task;
             {
                 std::unique_lock<std::mutex> lock(mutex_);
-                ready_.wait(lock, [&] { return stop_ || job_.valid(); });
-                if (!job_.valid()) return;
-                task = std::move(job_);
+                ready_.wait(lock, [&] { return stop_ || !jobs_.empty(); });
+                if (jobs_.empty()) return;
+                task = std::move(jobs_.front());
+                jobs_.pop_front();
             }
             task();
         }
@@ -136,12 +165,12 @@ private:
 
     std::size_t slots_ = 0;
     std::size_t slab_ = 0;
-    std::unique_ptr<std::uint8_t[]> buffers_[2];
+    std::vector<std::unique_ptr<std::uint8_t[]>> buffers_;
     std::mutex mutex_;
     std::condition_variable ready_;
-    std::packaged_task<bool()> job_;
+    std::deque<std::packaged_task<bool()>> jobs_;
     bool stop_ = false;
-    std::thread worker_;
+    std::vector<std::thread> workers_;
 };
 
 } // namespace korgis::ssd

@@ -162,6 +162,40 @@ int main(int argc, char ** argv) {
     } catch (const std::runtime_error &) {}
     assert(pipe.run(chunks, [](const auto &, void *, std::size_t) { return true; },
         [](const auto &, const void *) {}));
+    // Two actual readers can be active simultaneously, with ordered uploads.
+    korgis::ssd::read_pipeline pool(4, 2);
+    assert(pool.worker_count() == 2 && pool.slot_count() == 3 && pool.staging_bytes() == 48);
+    const std::vector<korgis::ssd::expert_chunk> jobs{{0,0,1},{1,1,1},{0,2,1},{1,3,1},{0,4,1}};
+    std::mutex gate;
+    std::condition_variable arrived;
+    unsigned entered = 0;
+    uploads = 0;
+    assert(pool.run(jobs, [&](const auto & c, void * dst, std::size_t cap) {
+        if (c.slot < 2) {
+            std::unique_lock<std::mutex> lock(gate);
+            ++entered;
+            arrived.notify_all();
+            if (!arrived.wait_for(lock, std::chrono::seconds(2), [&] { return entered == 2; })) return false;
+        }
+        return korgis::ssd::read_experts(fds, 2, 0, 4, 8, 4, c.expert, c.count, dst, cap).status
+            == read_status::ok;
+    }, [&](const auto & c, const void * dst) {
+        assert(c.slot == uploads++);
+        assert(static_cast<const unsigned char *>(dst)[0] == (c.expert ? 'b' : 'a'));
+    }));
+    assert(uploads == jobs.size());
+    uploads = 0;
+    assert(!pool.run(jobs, [](const auto & c, void *, std::size_t) { return c.slot != 0; },
+        [&](const auto &, const void *) { ++uploads; }));
+    assert(uploads == 0);
+    // Failed and throwing callbacks must leave no worker using old arguments.
+    try {
+        pool.run(jobs, [](const auto &, void *, std::size_t) { return true; },
+            [](const auto &, const void *) { throw std::runtime_error("upload"); });
+        assert(false);
+    } catch (const std::runtime_error &) {}
+    assert(pool.run(jobs, [](const auto &, void *, std::size_t) { return true; },
+        [](const auto &, const void *) {}));
     std::array<unsigned char, 10> rows{};
     rows.front() = rows.back() = 0xcc;
     std::vector<uint32_t> remap;
