@@ -6,6 +6,8 @@
 #include "ggml-backend.h"
 #include "ggml-cpu.h"
 #include "korgis-expert-read-pipeline.h"
+#include "korgis-expert-prefill-budget.h"
+#include <atomic>
 #include "korgis-selected-row-reader.h"
 #include <array>
 #include <cmath>
@@ -80,7 +82,7 @@ static bool is_mapped(void * address, size_t page) {
 // Real GGML routed matmul/SwiGLU/down operations, resident vs selected reads.
 // Synthetic F32 CPU only; not the production Qwen cache or Metal execution.
 static void routed_equivalence(const char * root) {
-    constexpr int width = 32, experts = 8, selected = 2, tokens = 3, slots = 3;
+    constexpr int width = 32, experts = 8, selected = 2, tokens = 3;
     constexpr size_t stride = width*width*sizeof(float), tensor_bytes = experts*stride;
     temporary_file file(root);
     std::array<std::vector<float>, 3> original;
@@ -93,15 +95,12 @@ static void routed_equivalence(const char * root) {
         require(pwrite(file.fd, weights.data(), tensor_bytes, p*tensor_bytes)
                 == static_cast<ssize_t>(tensor_bytes), "routed fixture write");
     }
-    const std::array<int32_t, selected*tokens> routes{7, 1, 3, 7, 1, 3};
-    const std::array<int32_t, slots> slot_experts{3, 7, 1};
-    std::array<int32_t, selected*tokens> mapped{};
-    for (size_t i = 0; i < routes.size(); ++i) {
-        const auto found = std::find(slot_experts.begin(), slot_experts.end(), routes[i]);
-        require(found != slot_experts.end(), "fixture missing route");
-        mapped[i] = static_cast<int32_t>(found - slot_experts.begin());
-    }
-    auto compute = [&](bool streamed) {
+    const std::vector<int32_t> routes{7, 1, 3, 7, 1, 3};
+    auto compute = [&](const std::vector<int32_t> & slot_experts,
+                       const std::vector<int32_t> & mapped) {
+        const bool streamed = !slot_experts.empty();
+        const auto slots = slot_experts.size();
+        require(mapped.size() == routes.size(), "route shape mismatch");
         std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx(
             ggml_init({8*1024*1024, nullptr, false}), &ggml_free);
         require(ctx != nullptr, "routed compute context");
@@ -110,21 +109,21 @@ static void routed_equivalence(const char * root) {
         for (int i = 0; i < width*tokens; ++i) {
             static_cast<float *>(input->data)[i] = float(i%11 - 5)/32.0f;
         }
-        std::memcpy(ids->data, streamed ? mapped.data() : routes.data(), sizeof(routes));
+        std::memcpy(ids->data, mapped.data(), mapped.size()*sizeof(int32_t));
         std::array<ggml_tensor *, 3> weights{};
         for (size_t p = 0; p < weights.size(); ++p) {
             weights[p] = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, width, width,
-                                           streamed ? slots : experts);
+                                           streamed ? static_cast<int64_t>(slots) : experts);
             if (!streamed) {
                 std::memcpy(weights[p]->data, original[p].data(), tensor_bytes);
                 continue;
             }
             struct fill { int expert; int slot; };
             std::vector<fill> fills;
-            for (int s = 0; s < slots; ++s) fills.push_back({slot_experts[s], s});
-            korgis::ssd::read_pipeline pipe(stride);
+            for (size_t s = 0; s < slots; ++s) fills.push_back({slot_experts[s], static_cast<int>(s)});
+            korgis::ssd::read_pipeline pipe(stride, 2);
             const auto chunks = korgis::ssd::coalesce_fills(fills, pipe.capacity()/stride);
-            size_t bytes = 0;
+            std::atomic<size_t> bytes{0};
             require(pipe.run(chunks,
                 [&](const auto & c, void * dst, size_t cap) {
                     const auto checked_read = [&](int fd, void * out, size_t n, off_t off) -> ssize_t {
@@ -135,7 +134,7 @@ static void routed_equivalence(const char * root) {
                             if (std::find(slot_experts.begin(), slot_experts.end(), e)
                                     == slot_experts.end()) { errno = EIO; return -1; }
                         }
-                        bytes += n;
+                        bytes.fetch_add(n, std::memory_order_relaxed);
                         return ::pread(fd, out, n, off);
                     };
                     const auto r = korgis::ssd::detail::read_experts_with(&file.fd, 1, 0,
@@ -146,7 +145,7 @@ static void routed_equivalence(const char * root) {
                     std::memcpy(static_cast<unsigned char *>(weights[p]->data)+c.slot*stride,
                                 src, c.count*stride);
                 }), "routed selected reads failed");
-            require(bytes == slots*stride, "unexpected routed read volume");
+            require(bytes.load(std::memory_order_relaxed) == slots*stride, "unexpected routed read volume");
         }
         auto * gate = ggml_mul_mat_id(ctx.get(), weights[0], input, ids);
         auto * up = ggml_mul_mat_id(ctx.get(), weights[1], input, ids);
@@ -159,8 +158,9 @@ static void routed_equivalence(const char * root) {
         const auto * data = static_cast<const float *>(down->data);
         return std::vector<float>(data, data+ggml_nelements(down));
     };
-    const auto resident = compute(false), streamed = compute(true);
-    require(resident.size() == streamed.size(), "routed result shape");
+    const auto resident = compute({}, routes);
+    require(resident.size() == width*routes.size(), "routed result shape");
+    const auto streamed = compute({3, 7, 1}, {1, 2, 0, 1, 2, 0});
     bool nonzero = false;
     for (size_t i = 0; i < resident.size(); ++i) {
         require(std::isfinite(resident[i]) && std::isfinite(streamed[i]) &&
@@ -169,6 +169,58 @@ static void routed_equivalence(const char * root) {
     }
     require(nonzero, "trivial routed result");
     std::puts("PASS: synthetic F32 CPU GGML routed equivalence and exact selected reads");
+
+    // Capacity 1 and 2 are smaller than the selected union of 3 experts.
+    // GGML negative-ID masks, original top-k contributions and weighted sum.
+    // This oracle does not exercise the production graph scheduler.
+    const std::array<float, selected*tokens> coefficients{0.25f,0.75f,0.6f,0.4f,0.1f,0.9f};
+    auto reduce = [&](const std::vector<float> & input) {
+        std::vector<float> result(width*tokens, 0.0f);
+        for (int t = 0; t < tokens; ++t) {
+            for (int s = 0; s < selected; ++s) {
+                const auto route = t*selected+s;
+                for (int x = 0; x < width; ++x) {
+                    result[t*width+x] += coefficients[route]*input[route*width+x];
+                }
+            }
+        }
+        return result;
+    };
+    const auto reference = reduce(resident);
+    for (uint32_t capacity : {1u, 2u, 3u}) {
+        const auto waves = korgis::ssd::plan_expert_waves(routes, experts, capacity);
+        std::vector<float> restored(resident.size());
+        std::vector<bool> seen(routes.size(), false);
+        for (const auto & wave : waves) {
+            const auto ids = korgis::ssd::wave_route_ids(wave, routes.size());
+            const auto output = compute(wave.experts, ids);
+            require(output.size() == resident.size(), "wave result shape");
+            for (size_t route = 0; route < ids.size(); ++route) {
+                for (int x = 0; x < width; ++x) {
+                    const auto value = output[route*width+x];
+                    if (ids[route] == -1) {
+                        require(value == 0.0f, "masked route produced a value");
+                    } else {
+                        restored[route*width+x] = value;
+                    }
+                }
+                if (ids[route] != -1) {
+                    require(!seen[route], "duplicate route contribution");
+                    seen[route] = true;
+                }
+            }
+        }
+        require(std::all_of(seen.begin(), seen.end(), [](bool v) { return v; }), "missing route");
+        for (size_t i = 0; i < resident.size(); ++i) {
+            require(std::isfinite(restored[i]) && std::abs(resident[i]-restored[i]) <= 1e-6f,
+                    "wave route mismatch");
+        }
+        const auto reduced = reduce(restored);
+        for (size_t i = 0; i < reference.size(); ++i) {
+            require(std::abs(reference[i]-reduced[i]) <= 1e-6f, "wave reduction mismatch");
+        }
+    }
+    std::puts("PASS: synthetic F32 CPU compact waves and original-order weighted reduction");
 }
 
 // Same GGML gather used by Qwen's PLE graph, with duplicate/out-of-order
