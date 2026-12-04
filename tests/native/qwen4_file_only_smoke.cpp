@@ -14,6 +14,10 @@
 #include <stdexcept>
 #include <string>
 #include <sys/mman.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#endif
 #include <unistd.h>
 #include <vector>
 
@@ -41,15 +45,31 @@ struct retained_fd {
 
 static bool is_mapped(void * address, size_t page) {
 #ifdef __APPLE__
-    char state = 0;
+    // Darwin mincore reports page state, not the existence of a VM region.
+    // mach_vm_region returns the next region when the address lies in a hole.
+    const auto target = reinterpret_cast<mach_vm_address_t>(address);
+    mach_vm_address_t start = target;
+    mach_vm_size_t size = 0;
+    vm_region_basic_info_data_64_t info {};
+    mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t object = MACH_PORT_NULL;
+    const kern_return_t rc = mach_vm_region(mach_task_self(), &start, &size,
+        VM_REGION_BASIC_INFO_64, reinterpret_cast<vm_region_info_t>(&info), &count, &object);
+    if (object != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), object);
+    if (rc == KERN_INVALID_ADDRESS) return false;
+    require(rc == KERN_SUCCESS, "mach_vm_region failed");
+    if (start > target) return false;
+    require(target - start < size && page <= size - (target - start),
+            "VM region does not contain complete page");
+    return true;
 #else
     unsigned char state = 0;
-#endif
     errno = 0;
     const int rc = mincore(address, page, &state);
     if (rc == 0) return true;
     require(errno == ENOMEM, "unexpected mincore failure");
     return false;
+#endif
 }
 
 int main(int argc, char ** argv) {
