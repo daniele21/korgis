@@ -155,3 +155,27 @@ watchdog's PID, which was not a valid backend measurement. The managed
 process owner now resolves exactly one direct child via libproc, and
 resource observation fails closed if the child disappears or is ambiguous.
 Do not compare earlier watchdog-attributed values with corrected samples.
+
+
+## Small-model managed placement canary
+
+The independent smaller candidate is Ai2 OLMoE-1B-7B-0924-Instruct
+Q4_K_M (4.21 GB), published file SHA-256 `8c310f1435a1222338fd2d3d974975be9cd908180b644bab0c2a94da1ac32f3f`.
+Official file: https://huggingface.co/allenai/OLMoE-1B-7B-0924-Instruct-GGUF/blob/main/olmoe-1b-7b-0924-instruct-q4_k_m.gguf .
+Use only a locally present, verified exact artifact; no automatic download.
+The registry key is `olmoe-1b-7b-0924-instruct-q4km-pilot`, not a default.
+
+`python -m local_llm_server.moe_placement_canary --model-path LOCAL_FILE
+--install-dir INSTALLATION_DIRECTORY --placement auto` defaults to
+a read-only preview. Verify the artifact through `local-llm verify-artifact`
+first. Run CPU placement separately; explicitly pass `--execute` only
+after suitable host headroom and the preview. The pilot uses the existing
+ProductRuntimeManager and ResourceManager, full verified weights plus
+2 GiB configured allowances, no total override, no cache and no downloads.
+A single bounded 16-token request is followed by managed unload and cleanup.
+Host/swap observations and corrected backend counters are captured at
+checkpoints; startup peak and continuous safety are not measured. Stop
+on abnormal pressure, missing swap or >256 MiB swap growth at checkpoints.
+The current reported headroom is expected to be insufficient even for
+this canary. Do not retry on unchanged headroom. It qualifies neither
+Qwen4 PLE nor GPU expert cache; those require independent evidence.
