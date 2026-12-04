@@ -14,6 +14,9 @@ PIN=1579b02545274244eb159d204218d8dfab37baf0
 PATCH="$DIR/native/qwen4_cache_pread.patch"
 git -C "$SOURCE" apply --check "$PATCH"
 git -C "$SOURCE" apply "$PATCH"
+BOUNDS="$DIR/native/qwen4_cache_bounds.patch"
+git -C "$SOURCE" apply --check "$BOUNDS"
+git -C "$SOURCE" apply "$BOUNDS"
 cp "$DIR/native/expert_range_reader.h" "$SOURCE/src/korgis-expert-range-reader.h"
 git -C "$SOURCE" diff --check
 echo "Experimental Qwen cache-fill candidate applied; not an official release."

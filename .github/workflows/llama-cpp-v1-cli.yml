@@ -11,6 +11,7 @@ on:
       - "scripts/install_llama_cpp_v1_macos.sh"
       - "scripts/native/qwen4_fit_buffers.cpp"
       - "scripts/native/qwen4_cache_pread.patch"
+      - "scripts/native/qwen4_cache_bounds.patch"
       - "scripts/native/expert_range_reader.h"
       - "scripts/apply_qwen4_cache_pread_candidate.sh"
       - "src/local_llm_server/qwen4_fit_probe.py"
@@ -159,8 +160,12 @@ jobs:
           echo "Native build/CLI only; no model executed."
 
   hosted-qwen-cache-pread:
-    name: Compile experimental Qwen cache pread candidate (no serving)
-    runs-on: macos-15
+    name: Compile experimental Qwen cache pread candidate (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
@@ -177,12 +182,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(uname -m)" = arm64
+          BACKEND_FLAGS=(-DGGML_NATIVE=OFF)
+          if [[ "$(uname -s)" == Darwin ]]; then
+            test "$(uname -m)" = arm64
+            BACKEND_FLAGS+=(-DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON)
+          else
+            BACKEND_FLAGS+=(-DGGML_METAL=OFF)
+          fi
           bash scripts/apply_qwen4_cache_pread_candidate.sh "$PWD/upstream"
           cmake -S upstream -B "$RUNNER_TEMP/qwen-cache-pread" \
             -DCMAKE_BUILD_TYPE=Release -DLLAMA_BUILD_TESTS=OFF \
             -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_IS_DEV=OFF \
             -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF \
-            -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON
+            "${BACKEND_FLAGS[@]}"
           cmake --build "$RUNNER_TEMP/qwen-cache-pread" --target llama --parallel 3
           echo "Candidate core compile only; no serving binary, model or hardware claim."
