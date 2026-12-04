@@ -99,7 +99,7 @@ def test_preflight_without_model_receipt_never_authorizes_load(tmp_path, monkeyp
 
 
 @pytest.mark.parametrize("guard_disabled", [False, True])
-def test_preflight_reports_partial_floor_without_admission_credit(tmp_path, monkeypatch, guard_disabled):
+def test_preflight_reports_partial_floor_without_admission_credit(tmp_path, monkeypatch, guard_disabled, qwen4_part):
     from types import SimpleNamespace
     from local_llm_server.resources import ResourceValue, ResourceValueSource, SystemResourceSnapshot
     from local_llm_server.artifact_identity import ArtifactVerificationReceipt
@@ -108,9 +108,8 @@ def test_preflight_reports_partial_floor_without_admission_credit(tmp_path, monk
     _candidate(tmp_path)
     first = tmp_path / "demo-00001-of-00002.gguf"
     second = tmp_path / "demo-00002-of-00002.gguf"
-    from test_qwen4_gguf_inventory import _part
-    _part(first, 0, ["per_layer_token_embd.weight", "blk.0.ffn_gate_exps.weight"], count=4)
-    _part(second, 1, ["blk.0.ffn_up_exps.weight", "blk.0.ffn_down_exps.weight"], count=4)
+    qwen4_part(first, 0, ["per_layer_token_embd.weight", "blk.0.ffn_gate_exps.weight"], count=4)
+    qwen4_part(second, 1, ["blk.0.ffn_up_exps.weight", "blk.0.ffn_down_exps.weight"], count=4)
     monkeypatch.setattr("platform.system", lambda: "Darwin")
     monkeypatch.setattr("platform.machine", lambda: "arm64")
     monkeypatch.setenv("LOCAL_LLM_ARTIFACT_VERIFICATION_DIR", str(tmp_path / "receipts"))
