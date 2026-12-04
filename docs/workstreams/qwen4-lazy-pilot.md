@@ -24,7 +24,7 @@ expert-streaming fork. No combined mode or memory discount is qualified.
 | Q4-3 | Text-only bounded target-Mac qualification | device evidence / managed lifecycle | Q4-1, Q4-2 | no | BLOCKED |
 | Q4-4 | Evidence-bound lazy resident envelope | memory_envelope / resource owner | Q4-3 | no | BLOCKED |
 | Q4-5a | Exact shard ranges and isolated bounded positional reader | GGUF metadata / native prototype / fixtures | Q4-2 | yes | ACTIVE |
-| Q4-5b | Port explicit I/O to v1.1.1 cache/graph, preserving PLE | native backend | Q4-5a | yes | READY |
+| Q4-5b | Port explicit I/O to v1.1.1 cache/graph, preserving PLE | native backend | Q4-5a | yes | BLOCKED |
 | Q4-5c | Qualify bounded cache, staging and managed admission | native backend / resource owner | Q4-5b, Q4-4 | no | BLOCKED |
 | Q4-5d | Overlap GPU/I/O, improve prefill and cache policy | native backend | Q4-5c | no | BLOCKED |
 
@@ -46,9 +46,7 @@ reviewed exact binary and complete artifacts, host headroom, matched
 context, one runtime, pressure/swap/TTFT/decode and lifecycle cleanup.
 Qwen4 text-only registry entry is explicit, never the default. MCB owns
 external evaluation; require a current all-shard receipt and public identity. Do not reuse the
-older experimental backend or enable the projector. A safe refusal is valid.
-Do not equate metadata arithmetic or hosted
-CLI build with physical RAM availability. An exploratory operator-run generation is recorded below; managed physical qualification remains blocked.
+older experimental backend or enable the projector. A safe refusal is valid. Managed physical qualification remains blocked.
 
 
 ## Native allocation estimate before real inference
@@ -116,13 +114,9 @@ Run the same no-inference probe with CPU placement and cache 0, 1024 or
 2048 MiB. Cache CPU-share is fixed at zero for the diagnostic. The
 canonical standalone admission preview adds the entire cache request to
 full shard bytes and native context/compute estimates; no serving
-discount. The native fit probe does not qualify serving. A later opt-in serving
-experiment requires ordinary CPU buffers (repack off), as described below.
+discount. The serving experiment requires ordinary CPU buffers (repack off).
 
-Operator's current full bundle verification succeeded; both previously
-reported fit runs used the same manifest and exact fit binary. No
-representative generation evidence yet. A placement-only result can
-inform a backend strategy, but cannot calibrate a memory guarantee.
+Both fit runs used the verified manifest and exact fit binary.
 
 
 ## Operator CPU-placement observation and incomplete fit accounting
@@ -196,6 +190,7 @@ admission unchanged. Do not repeat forced runs under unchanged swap
 or extrapolate an admission discount. Explicit SSD expert streaming
 remains a separate native backend task.
 
-## DwarfStar convergence (2026-12-04)
+## DwarfStar convergence
 
-Reference: [DwarfStar pinned b3f5018](https://github.com/antirez/ds4/tree/b3f50180ec2c7324892be1f50bc83555ccb8d5e7), Qwen selected reads, bounded staging and overlap. Official v1.1.1 already groups compatible expert tensors into shared cache banks; extend that owner rather than transplanting the older fork's per-layer slots wholesale. PR #25294 disables mmap globally; v1.1.1 PLE requires lazy mmap ranges. Preserve PLE while migrating routed weights to explicit reads, original expert IDs/scales and ordered reduction. Existing v1 cache large-batch host fallback and CPU-share prevent a hard resident cap: replace or explicitly reject those paths before claiming bounded streaming. Q4-5a adds diagnostic shard-relative absolute file offsets, strides and complete detected-group layout checks plus an isolated POSIX pread primitive with synthetic concurrent-read, bounds and failure tests. It is not linked into llama-server, not page-cache bypass, and never authorizes load. Use native loader offsets in serving; diagnostic metadata is only an independent oracle. Next: port file ownership and cache fill to exact v1.1.1, then verify Metal prefill/decode, short-read cancellation, GPU slot lifetime, cache/staging budgets and cleanup. No forced runs under unchanged swap; no changes to admission or stable binaries. Compare matched Qwen4 runs with cache-off/no-repack first; measure logical bytes/token, hit/miss, I/O stall, TTFT, decode and system pressure.
+[ds4 b3f5018](https://github.com/antirez/ds4/tree/b3f50180ec2c7324892be1f50bc83555ccb8d5e7): selected reads, bounded staging and overlap. Extend v1.1.1's existing shared cache banks; do not transplant the older fork's per-layer cache or global mmap disable. Preserve PLE lazy ranges, routing IDs/scales and reduction. Replace/reject large-batch host fallback and CPU-share before claiming a resident cap.
+Q4-5a adds diagnostic absolute shard offsets/strides and a POSIX pread primitive with synthetic CI tests (synthetic only, not linked to serving). Native loader offsets remain authoritative. No page-cache bypass, admission discount or safety claim. Next: port file ownership/cache fill, verify Metal decode/prefill, slot lifetimes, cache/staging budgets, read failure and cleanup. Measure logical bytes/token, hit/miss, I/O stall and pressure.

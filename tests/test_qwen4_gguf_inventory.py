@@ -188,6 +188,7 @@ def test_public_identity_does_not_attach_reverified_shards_to_old_runtime(tmp_pa
     assert public["runtime"]["fingerprint"] is None
     assert public["model"]["artifact_digest"] is None
 
+
 @pytest.mark.parametrize("fused", [False, True])
 def test_streaming_ranges_across_shards(tmp_path, fused):
     first = tmp_path / "private-00001-of-00002.gguf"
@@ -210,7 +211,7 @@ def test_streaming_ranges_across_shards(tmp_path, fused):
     assert gate["shard_index"] == 0
     assert gate["file_offset_bytes"] >= 4096
     # In the synthetic fixture the last selected slab ends exactly at EOF.
-    with second.open("r+b") as stream:
+    with second.open("r+b", buffering=0) as stream:
         stream.seek(down["file_offset_bytes"] + 7 * down["expert_stride_bytes"])
         stream.write(b"sentinel")
         assert os.pread(stream.fileno(), 8, down["file_offset_bytes"] +
