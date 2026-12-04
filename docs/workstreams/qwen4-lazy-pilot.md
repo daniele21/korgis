@@ -147,3 +147,11 @@ Compare the serialized tensor payload with all reported buffers, and
 record cache budget differences; a remaining gap can include lazy or
 skipped tensors or allocation-layout differences, not a resident discount.
 A requested but unchanged cache is not proof of cache activation.
+
+
+Process telemetry correction: the macOS parent-death watchdog wraps the
+backend in a child process. The previous observation addressed the
+watchdog's PID, which was not a valid backend measurement. The managed
+process owner now resolves exactly one direct child via libproc, and
+resource observation fails closed if the child disappears or is ambiguous.
+Do not compare earlier watchdog-attributed values with corrected samples.

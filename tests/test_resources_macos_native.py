@@ -52,3 +52,16 @@ def test_process_counters_separate_footprint_and_disk_bytes():
     assert "pid" not in repr(values)
     assert all(v.value is None for v in _process_from_rusage(lambda *_: -1, 42).values())
     assert all(v.value is None for v in read_native_process_counters(True).values())
+
+
+def test_native_child_resolution_requires_one_direct_child():
+    from local_llm_server.resources_macos_native import _single_child_from_libproc
+
+    def one(parent, data, size):
+        assert parent == 42 and size >= ctypes.sizeof(ctypes.c_int)
+        ctypes.cast(data, ctypes.POINTER(ctypes.c_int))[0] = 43
+        return 1
+
+    assert _single_child_from_libproc(one, 42) == 43
+    assert _single_child_from_libproc(lambda *_: 0, 42) is None
+    assert _single_child_from_libproc(lambda *_: 2, 42) is None

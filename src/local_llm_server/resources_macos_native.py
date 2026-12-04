@@ -96,3 +96,29 @@ def read_native_process_counters(pid: int) -> dict[str, ResourceValue]:
         return _process_from_rusage(call, pid)
     except (OSError, AttributeError):
         return unavailable_process_counters()
+
+
+def _single_child_from_libproc(call, parent_pid: int) -> int | None:
+    # proc_listchildpids returns the number of pid_t entries, not bytes.
+    # Require exactly one direct child; never guess among multiple processes.
+    children = (ctypes.c_int * 8)()
+    try:
+        count = call(parent_pid, ctypes.byref(children), ctypes.sizeof(children))
+    except (OSError, ValueError, ctypes.ArgumentError):
+        return None
+    if count != 1 or children[0] <= 0 or children[0] == parent_pid:
+        return None
+    return int(children[0])
+
+
+def read_single_direct_child(parent_pid: int) -> int | None:
+    """Resolve the backend of our one-child watchdog without scanning processes."""
+    if platform.system() != "Darwin" or type(parent_pid) is not int or not 0 < parent_pid < 2**31:
+        return None
+    try:
+        call = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True).proc_listchildpids
+        call.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
+        call.restype = ctypes.c_int
+        return _single_child_from_libproc(call, parent_pid)
+    except (OSError, AttributeError):
+        return None

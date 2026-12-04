@@ -290,3 +290,10 @@ start tick, solely to detect counter discontinuity; compare cumulative values
 only when the epoch and process scope agree. No PID is returned.
 Host swap uses the native xsw_usage counter where available, with
 the existing command parser as fallback.
+
+
+For a supervised macOS subprocess, process observations resolve the watchdog's
+single direct backend child through libproc. They never substitute the
+watchdog's RSS/footprint or I/O for backend counters. Missing or ambiguous
+child identity yields unavailable observations. The owning process is
+rechecked after observation; public payloads still contain no PID.
