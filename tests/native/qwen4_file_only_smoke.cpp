@@ -5,6 +5,10 @@
 #include "ggml.h"
 #include "ggml-backend.h"
 #include "ggml-cpu.h"
+#include "korgis-expert-read-pipeline.h"
+#include <array>
+#include <cmath>
+#include <cstring>
 
 #include <cerrno>
 #include <cstdio>
@@ -72,6 +76,100 @@ static bool is_mapped(void * address, size_t page) {
 #endif
 }
 
+// Real GGML routed matmul/SwiGLU/down operations, resident vs selected reads.
+// Synthetic F32 CPU only; not the production Qwen cache or Metal execution.
+static void routed_equivalence(const char * root) {
+    constexpr int width = 32, experts = 8, selected = 2, tokens = 3, slots = 3;
+    constexpr size_t stride = width*width*sizeof(float), tensor_bytes = experts*stride;
+    temporary_file file(root);
+    std::array<std::vector<float>, 3> original;
+    for (size_t p = 0; p < original.size(); ++p) {
+        auto & weights = original[p];
+        weights.resize(experts*width*width);
+        for (size_t i = 0; i < weights.size(); ++i) {
+            weights[i] = float(int((i*13 + i/(width*width)*7 + p*11) % 31)-15)/128.0f;
+        }
+        require(pwrite(file.fd, weights.data(), tensor_bytes, p*tensor_bytes)
+                == static_cast<ssize_t>(tensor_bytes), "routed fixture write");
+    }
+    const std::array<int32_t, selected*tokens> routes{7, 1, 3, 7, 1, 3};
+    const std::array<int32_t, slots> slot_experts{3, 7, 1};
+    std::array<int32_t, selected*tokens> mapped{};
+    for (size_t i = 0; i < routes.size(); ++i) {
+        const auto found = std::find(slot_experts.begin(), slot_experts.end(), routes[i]);
+        require(found != slot_experts.end(), "fixture missing route");
+        mapped[i] = static_cast<int32_t>(found - slot_experts.begin());
+    }
+    auto compute = [&](bool streamed) {
+        std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx(
+            ggml_init({8*1024*1024, nullptr, false}), &ggml_free);
+        require(ctx != nullptr, "routed compute context");
+        auto * input = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, width, 1, tokens);
+        auto * ids = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_I32, selected, tokens);
+        for (int i = 0; i < width*tokens; ++i) {
+            static_cast<float *>(input->data)[i] = float(i%11 - 5)/32.0f;
+        }
+        std::memcpy(ids->data, streamed ? mapped.data() : routes.data(), sizeof(routes));
+        std::array<ggml_tensor *, 3> weights{};
+        for (size_t p = 0; p < weights.size(); ++p) {
+            weights[p] = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, width, width,
+                                           streamed ? slots : experts);
+            if (!streamed) {
+                std::memcpy(weights[p]->data, original[p].data(), tensor_bytes);
+                continue;
+            }
+            struct fill { int expert; int slot; };
+            std::vector<fill> fills;
+            for (int s = 0; s < slots; ++s) fills.push_back({slot_experts[s], s});
+            korgis::ssd::read_pipeline pipe(stride);
+            const auto chunks = korgis::ssd::coalesce_fills(fills, pipe.capacity()/stride);
+            size_t bytes = 0;
+            require(pipe.run(chunks,
+                [&](const auto & c, void * dst, size_t cap) {
+                    const auto checked_read = [&](int fd, void * out, size_t n, off_t off) -> ssize_t {
+                        const auto relative = static_cast<size_t>(off) - p*tensor_bytes;
+                        if (relative >= tensor_bytes || n > tensor_bytes-relative ||
+                                relative % stride || n % stride) { errno = EIO; return -1; }
+                        for (size_t e = relative/stride; e < (relative+n)/stride; ++e) {
+                            if (std::find(slot_experts.begin(), slot_experts.end(), e)
+                                    == slot_experts.end()) { errno = EIO; return -1; }
+                        }
+                        bytes += n;
+                        return ::pread(fd, out, n, off);
+                    };
+                    const auto r = korgis::ssd::detail::read_experts_with(&file.fd, 1, 0,
+                        p*tensor_bytes, tensor_bytes, stride, c.expert, c.count, dst, cap, checked_read);
+                    return r.status == korgis::ssd::read_status::ok;
+                },
+                [&](const auto & c, const void * src) {
+                    std::memcpy(static_cast<unsigned char *>(weights[p]->data)+c.slot*stride,
+                                src, c.count*stride);
+                }), "routed selected reads failed");
+            require(bytes == slots*stride, "unexpected routed read volume");
+        }
+        auto * gate = ggml_mul_mat_id(ctx.get(), weights[0], input, ids);
+        auto * up = ggml_mul_mat_id(ctx.get(), weights[1], input, ids);
+        auto * mid = ggml_swiglu_split(ctx.get(), gate, up);
+        auto * down = ggml_mul_mat_id(ctx.get(), weights[2], mid, ids);
+        auto * graph = ggml_new_graph(ctx.get());
+        ggml_build_forward_expand(graph, down);
+        require(ggml_graph_compute_with_ctx(ctx.get(), graph, 1) == GGML_STATUS_SUCCESS,
+                "routed ggml compute failed");
+        const auto * data = static_cast<const float *>(down->data);
+        return std::vector<float>(data, data+ggml_nelements(down));
+    };
+    const auto resident = compute(false), streamed = compute(true);
+    require(resident.size() == streamed.size(), "routed result shape");
+    bool nonzero = false;
+    for (size_t i = 0; i < resident.size(); ++i) {
+        require(std::isfinite(resident[i]) && std::isfinite(streamed[i]) &&
+                std::abs(resident[i]-streamed[i]) <= 1e-6f, "routed result mismatch");
+        nonzero |= resident[i] != 0.0f;
+    }
+    require(nonzero, "trivial routed result");
+    std::puts("PASS: synthetic F32 CPU GGML routed equivalence and exact selected reads");
+}
+
 int main(int argc, char ** argv) {
     try {
         require(argc == 2, "temporary root required");
@@ -134,6 +232,7 @@ int main(int argc, char ** argv) {
                 "expert shape or stride changed");
 
         std::puts("PASS: strict mmap interiors, shared boundary pages, retained pread and metadata-only ggml buffer");
+        routed_equivalence(argv[1]);
         return 0;
     } catch (const std::exception & exc) {
         std::fprintf(stderr, "FAIL: %s\n", exc.what());

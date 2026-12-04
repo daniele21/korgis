@@ -1,6 +1,7 @@
 #include "expert_range_reader.h"
 #include "expert_read_pipeline.h"
 #include "expert_prefill_budget.h"
+#include "selected_row_reader.h"
 #include <chrono>
 #include <array>
 #include <cassert>
@@ -161,6 +162,43 @@ int main(int argc, char ** argv) {
     } catch (const std::runtime_error &) {}
     assert(pipe.run(chunks, [](const auto &, void *, std::size_t) { return true; },
         [](const auto &, const void *) {}));
+    std::array<unsigned char, 10> rows{};
+    rows.front() = rows.back() = 0xcc;
+    std::vector<uint32_t> remap;
+    calls = 0;
+    auto row_read = [&](int fd, void * dst, std::size_t n, off_t off) -> ssize_t {
+        ++calls;
+        assert(off == 4 && n == 8);
+        return ::pread(fd, dst, n, off);
+    };
+    assert(korgis::ssd::gather_rows(fds, 2, 0, 4, 8, 4, {1, 0, 1},
+                                  rows.data()+1, 8, remap, row_read));
+    assert((remap == std::vector<uint32_t>{1, 0, 1}));
+    assert(calls == 1 && rows[1] == 'a' && rows[5] == 'b');
+    assert(rows.front() == 0xcc && rows.back() == 0xcc);
+    calls = 0;
+    assert(!korgis::ssd::gather_rows(fds, 2, 0, 4, 8, 4, {0, 2},
+                                   rows.data()+1, 8, remap, row_read));
+    assert(remap.empty() && calls == 0);
+    assert(!korgis::ssd::gather_rows(fds, 2, 0, 4, 8, 4, {0, 1},
+                                   rows.data()+1, 7, remap, row_read));
+    assert(remap.empty() && calls == 0);
+    auto failed_row = [](int, void *, std::size_t, off_t) -> ssize_t {
+        errno = EIO;
+        return -1;
+    };
+    assert(!korgis::ssd::gather_rows(fds, 2, 0, 4, 8, 4, {0, 1},
+                                   rows.data()+1, 8, remap, failed_row));
+    assert(remap.empty());
+    calls = 0;
+    auto selected_one = [&](int fd, void * dst, std::size_t n, off_t off) -> ssize_t {
+        ++calls;
+        assert(off == 8 && n == 4);
+        return ::pread(fd, dst, n, off);
+    };
+    assert(korgis::ssd::gather_rows(fds, 2, 0, 4, 8, 4, {1, 1},
+                                  rows.data()+1, 4, remap, selected_one));
+    assert(calls == 1 && (remap == std::vector<uint32_t>{0, 0}) && rows[1] == 'b');
     close(fds[0]);
     assert(read_expert(fds, 2, 0, 4, 8, 4, 0, out.data(), 4).status == read_status::io_error);
     close(fds[1]);
