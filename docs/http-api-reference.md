@@ -285,5 +285,8 @@ process scope (Darwin proc_pid_rusage). Disk counters are cumulative OS
 process accounting, not necessarily physical SSD reads. Physical footprint
 is not RSS or a separate Metal pool. Multiple in-process runtimes share
 the server process; never sum their values. Unavailable counters remain
-null. Host swap uses the native xsw_usage counter where available, with
+null. The optional measured `process_counter_epoch` is the kernel process
+start tick, solely to detect counter discontinuity; compare cumulative values
+only when the epoch and process scope agree. No PID is returned.
+Host swap uses the native xsw_usage counter where available, with
 the existing command parser as fallback.

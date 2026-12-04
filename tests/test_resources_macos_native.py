@@ -37,6 +37,7 @@ def test_process_counters_separate_footprint_and_disk_bytes():
         assert pid == 42 and flavor == 2
         usage = ctypes.cast(data, ctypes.POINTER(_RusageInfoV2)).contents
         usage.phys_footprint = 8000
+        usage.proc_start_abstime = 12345
         usage.resident_size = 10000
         usage.pageins = 3
         usage.diskio_bytesread = 2048
@@ -45,6 +46,7 @@ def test_process_counters_separate_footprint_and_disk_bytes():
     values = _process_from_rusage(read, 42)
     assert values["process_physical_footprint_bytes"].value == 8000
     assert values["process_pageins"].value == 3
+    assert values["process_counter_epoch"].value == 12345
     assert values["process_disk_read_bytes"].value == 2048
     assert values["process_disk_write_bytes"].value == 0
     assert "pid" not in repr(values)

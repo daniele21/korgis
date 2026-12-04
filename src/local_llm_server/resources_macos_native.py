@@ -59,6 +59,7 @@ def read_native_swap_used() -> ResourceValue:
 
 _PROCESS_FIELDS = {
     "process_physical_footprint_bytes": ("phys_footprint", "bytes"),
+    "process_counter_epoch": ("proc_start_abstime", "mach_ticks"),
     "process_pageins": ("pageins", "count"),
     "process_disk_read_bytes": ("diskio_bytesread", "bytes"),
     "process_disk_write_bytes": ("diskio_byteswritten", "bytes"),
@@ -77,8 +78,11 @@ def _process_from_rusage(call, pid: int) -> dict[str, ResourceValue]:
         return unavailable_process_counters()
     if rc != 0:
         return unavailable_process_counters()
-    return {key: ResourceValue(int(getattr(data, field)), ResourceValueSource.MEASURED, unit)
-            for key, (field, unit) in _PROCESS_FIELDS.items()}
+    values = {key: ResourceValue(int(getattr(data, field)), ResourceValueSource.MEASURED, unit)
+              for key, (field, unit) in _PROCESS_FIELDS.items()}
+    if data.proc_start_abstime == 0:
+        values["process_counter_epoch"] = ResourceValue.unavailable("mach_ticks")
+    return values
 
 
 def read_native_process_counters(pid: int) -> dict[str, ResourceValue]:
