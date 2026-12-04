@@ -64,7 +64,23 @@ def _host(observer: Any) -> dict:
     }
 
 
-def probe(model_path: Path, install_dir: Path, *, ctx_size: int, expert_placement: str = "metal") -> dict:
+def _placement_args(expert_placement: str, moe_cache_mib: int) -> list[str]:
+    if expert_placement not in ("metal", "cpu"):
+        raise ValueError("unsupported_expert_placement")
+    if type(moe_cache_mib) is not int or moe_cache_mib not in (0, 1024, 2048):
+        raise ValueError("unsupported_diagnostic_cache_budget")
+    if moe_cache_mib and expert_placement != "cpu":
+        raise ValueError("diagnostic_cache_requires_cpu_experts")
+    if expert_placement == "metal":
+        return []
+    return ["--cpu-moe", *(["--moe-cache-mib", str(moe_cache_mib),
+                            "--moe-cache-cpu-share", "0"] if moe_cache_mib else [])]
+
+
+def probe(
+    model_path: Path, install_dir: Path, *, ctx_size: int,
+    expert_placement: str = "metal", moe_cache_mib: int = 0,
+) -> dict:
     report = {
         "schema": "korgis-qwen4-native-fit-v1", "status": "blocked",
         "reason": "not_checked", "load_authorized": False, "inference_exercised": False,
@@ -74,14 +90,15 @@ def probe(model_path: Path, install_dir: Path, *, ctx_size: int, expert_placemen
         "fit_binary_sha256": None, "backend_commit": LLAMA_CPP_V111_RELEASE_COMMIT,
         "host_before": None, "host_after": None, "device_estimates": None,
         "expert_placement": expert_placement, "conservative_admission_preview": None,
+        "diagnostic_moe_cache_mib": moe_cache_mib,
+        "cache_effectiveness_measured": False, "bounded_ssd_cache_claim": False,
     }
     try:
         if platform.system() != "Darwin" or platform.machine() != "arm64":
             raise ValueError("apple_silicon_required")
         if type(ctx_size) is not int or ctx_size not in (1024, 4096, 8192):
             raise ValueError("unsupported_probe_context")
-        if expert_placement not in ("metal", "cpu"):
-            raise ValueError("unsupported_expert_placement")
+        placement_args = _placement_args(expert_placement, moe_cache_mib)
         if any(key.startswith("LLAMA_ARG_") for key in os.environ):
             raise ValueError("native_environment_override_present")
         receipt = ArtifactVerificationStore().valid_for_file(_MODEL_ID, model_path)
@@ -111,7 +128,7 @@ def probe(model_path: Path, install_dir: Path, *, ctx_size: int, expert_placemen
             "--load-mode", "mmap", "--lazy-mode", "on", "--gpu-layers", "all",
             "--ctx-size", str(ctx_size), "--parallel", "1",
             "--batch-size", "128", "--ubatch-size", "128", "--flash-attn", "on",
-            *(["--cpu-moe"] if expert_placement == "cpu" else []),
+            *placement_args,
         ], 90)
         report["host_after"] = _host(observer)
         if not receipt.matches_file(model_path):
@@ -119,12 +136,16 @@ def probe(model_path: Path, install_dir: Path, *, ctx_size: int, expert_placemen
         if report["host_after"]["derived_pressure"] != "normal":
             raise ValueError("host_pressure_not_normal_after_probe")
         rows = parse_fit_rows(result.stdout)
-        report["conservative_admission_preview"] = _admission_preview(model_path, rows, observer)
+        report["conservative_admission_preview"] = _admission_preview(
+            model_path, rows, observer, moe_cache_mib=moe_cache_mib,
+        )
         report.update(status="estimated", reason="diagnostic_only",
                       device_estimates=rows,
                       effective_probe_settings={"gpu_layers": "all", "load_mode": "mmap",
                                                 "lazy_mode": "on", "parallel": 1,
                                                 "cpu_moe": expert_placement == "cpu",
+                                                "moe_cache_mib": moe_cache_mib,
+                                                "moe_cache_cpu_share": 0.0 if moe_cache_mib else None,
                                                 "batch_size": 128, "ubatch_size": 128,
                                                 "flash_attn": True})
     except ValueError as exc:
@@ -135,7 +156,9 @@ def probe(model_path: Path, install_dir: Path, *, ctx_size: int, expert_placemen
     return report
 
 
-def _admission_preview(model_path: Path, rows: list[dict[str, object]], observer: Any) -> dict:
+def _admission_preview(
+    model_path: Path, rows: list[dict[str, object]], observer: Any, *, moe_cache_mib: int = 0,
+) -> dict:
     # Native model estimates can include mapped lazy bytes, and must never
     # reduce the existing all-shard estimate. This is a standalone preview,
     # not a live reservation or a calibrated envelope.
@@ -145,6 +168,9 @@ def _admission_preview(model_path: Path, rows: list[dict[str, object]], observer
         "model_path": str(model_path),
         "resource_context_cache_bytes": context,
         "resource_backend_overhead_bytes": compute,
+        # Native no_alloc may omit physical cache costs. Account for the full
+        # requested cache capacity separately even if that is conservative.
+        **({"llama_server_moe_cache_mib": moe_cache_mib} if moe_cache_mib else {}),
     })
     estimate = envelope.accounted_bytes
     manager = ResourceManager(ResourcePolicySettings.from_environment().budget,
@@ -166,9 +192,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--install-dir", required=True, type=Path)
     parser.add_argument("--ctx-size", type=int, default=1024)
     parser.add_argument("--expert-placement", choices=("metal", "cpu"), default="metal")
+    parser.add_argument("--moe-cache-mib", type=int, choices=(0, 1024, 2048), default=0,
+                        help="Diagnostic only: native GPU cache for CPU-mapped experts")
     args = parser.parse_args(argv)
     result = probe(args.model_path.expanduser(), args.install_dir.expanduser(),
-                   ctx_size=args.ctx_size, expert_placement=args.expert_placement)
+                   ctx_size=args.ctx_size, expert_placement=args.expert_placement,
+                   moe_cache_mib=args.moe_cache_mib)
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0 if result["status"] == "estimated" else 2
 

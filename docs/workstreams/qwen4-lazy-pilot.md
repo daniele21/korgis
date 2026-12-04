@@ -98,3 +98,26 @@ selected v1.1.1 runtime option, not the registry default. Both placement
 variants remain subject to unchanged admission. MCB's initial Qwen4
 configuration requires `auto`; CPU placement needs its own qualified
 execution configuration and lineage.
+
+
+## Native CPU-mapped experts with a GPU cache (diagnostic only)
+
+Pinned upstream v1.1.1 `docs/moe-cache.md` explains that CPU experts
+remain unpinned under mmap and that a native GPU cache serves small
+decode batches. Large batches may still upload the experts they use.
+The cache is a device cache of host experts, not a hard physical RAM
+or SSD working-set cap. `src/llama-moe-cache.cpp` uses dummy allocation
+buffers during no_alloc; the fit result is not cache occupancy evidence.
+
+Run the same no-inference probe with CPU placement and cache 0, 1024 or
+2048 MiB. Cache CPU-share is fixed at zero for the diagnostic. The
+canonical standalone admission preview adds the entire cache request to
+full shard bytes and native context/compute estimates; no serving
+discount. The combination of lazy PLE and host expert cache is still
+explicitly rejected by the serving launcher pending actual qualification.
+This diagnostic does not change that guard.
+
+Operator's current full bundle verification succeeded; both previously
+reported fit runs used the same manifest and exact fit binary. No
+representative generation evidence yet. A placement-only result can
+inform a backend strategy, but cannot calibrate a memory guarantee.

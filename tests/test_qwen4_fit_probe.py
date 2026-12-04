@@ -54,3 +54,30 @@ def test_native_fit_preview_does_not_discount_shards(tmp_path, monkeypatch):
     assert result["load_authorized"] is False
     assert result["resident_discount_applied"] is False
     assert result["envelope"]["complete"] is False
+    cached = _admission_preview(first, rows, SimpleNamespace(snapshot=lambda: observation),
+                                moe_cache_mib=1024)
+    assert cached["estimate_bytes"] == result["estimate_bytes"] + 1024**3
+    assert cached["decision"] == "reject"
+    assert cached["load_authorized"] is False
+
+
+@pytest.mark.parametrize("placement,cache,expected", [
+    ("metal", 0, []),
+    ("cpu", 0, ["--cpu-moe"]),
+    ("cpu", 1024, ["--cpu-moe", "--moe-cache-mib", "1024", "--moe-cache-cpu-share", "0"]),
+    ("cpu", 2048, ["--cpu-moe", "--moe-cache-mib", "2048", "--moe-cache-cpu-share", "0"]),
+])
+def test_native_fit_placement_diagnostic_args(placement, cache, expected):
+    from local_llm_server.qwen4_fit_probe import _placement_args
+
+    assert _placement_args(placement, cache) == expected
+
+
+@pytest.mark.parametrize("placement,cache", [
+    ("metal", 1024), ("cpu", -1), ("cpu", True), ("cpu", 4096), ("unknown", 0),
+])
+def test_native_fit_rejects_unreviewed_cache_combinations(placement, cache):
+    from local_llm_server.qwen4_fit_probe import _placement_args
+
+    with pytest.raises(ValueError):
+        _placement_args(placement, cache)
