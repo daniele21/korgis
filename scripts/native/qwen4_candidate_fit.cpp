@@ -21,7 +21,7 @@ static uint64_t add(uint64_t a, uint64_t b) {
     return a + b;
 }
 
-static int measure(const char * path, uint32_t n_ctx, uint32_t cache_mib) {
+static int measure(const char * path, uint32_t n_ctx, uint32_t cache_mib, bool file_only) {
     // Match the native CPU expert override; use the upstream no_alloc/NONE
     // contract rather than a real model load or a modified serving estimator.
     const llama_model_tensor_buft_override overrides[] = {
@@ -89,6 +89,7 @@ static int measure(const char * path, uint32_t n_ctx, uint32_t cache_mib) {
               << ",\"kv_recurrent_estimate_bytes\":" << kv_bytes
               << ",\"moe_cache_and_staging_estimate_bytes\":" << moe_bytes
               << ",\"compute_buffer_estimate_bytes\":" << compute_bytes
+              << ",\"file_only_geometry\":" << (file_only ? "true" : "false")
               << ",\"device_available_bytes\":" << metal_free
               << ",\"device_recommended_bytes\":" << metal_total
               << "}\n";
@@ -102,22 +103,26 @@ int main(int argc, char ** argv) {
     }
     // Only the fixed diagnostic geometry is accepted. No remote model names,
     // generalized argument parser, fitting, server startup or inference.
-    if (argc != 4 || argv[1][0] != '/' ||
+    if ((argc != 4 && (argc != 5 || std::strcmp(argv[4], "--file-only"))) || argv[1][0] != '/' ||
             (std::strcmp(argv[2], "1024") && std::strcmp(argv[2], "4096") && std::strcmp(argv[2], "8192")) ||
             (std::strcmp(argv[3], "1024") && std::strcmp(argv[3], "2048"))) {
         return 2;
     }
     // Reject graph variants whose no_alloc geometry has not been qualified.
-    for (const char * name : {"KORGIS_QWEN_FILE_ONLY", "KORGIS_QWEN_PLE_PREAD",
+    for (const char * name : {"KORGIS_QWEN_FILE_ONLY", "KORGIS_QWEN_PLE_PREAD", "KORGIS_QWEN_PLE_FILE_ONLY",
             "KORGIS_QWEN_COMPACT_PREFILL", "KORGIS_QWEN_WAVE_LOOKAHEAD",
             "KORGIS_QWEN_ADAPTIVE_PREFILL", "KORGIS_QWEN_IO_PIPELINE", "KORGIS_QWEN_IO_WORKERS"}) {
         if (std::getenv(name)) return 2;
     }
+    const bool file_only = argc == 5;
+    if (file_only && (setenv("KORGIS_QWEN_FILE_ONLY", "1", 1) ||
+            setenv("KORGIS_QWEN_PLE_PREAD", "1", 1) ||
+            setenv("KORGIS_QWEN_PLE_FILE_ONLY", "1", 1))) return 2;
     llama_backend_init();
     int rc = 2;
     try {
         rc = measure(argv[1], static_cast<uint32_t>(std::stoul(argv[2])),
-                     static_cast<uint32_t>(std::stoul(argv[3])));
+                     static_cast<uint32_t>(std::stoul(argv[3])), file_only);
     } catch (const std::exception &) {
         std::cerr << "candidate metadata allocation diagnostic failed\n";
     }

@@ -10,7 +10,7 @@ _MIB = 1024**2
 
 def _native():
     return dict(schema="korgis-qwen4-candidate-fit-v1", no_alloc=True,
-        inference_exercised=False, context_tokens=1024, ubatch_tokens=8,
+        inference_exercised=False, file_only_geometry=False, context_tokens=1024, ubatch_tokens=8,
         cache_requested_bytes=1024*_MIB, model_buffer_estimate_bytes=33000*_MIB,
         kv_recurrent_estimate_bytes=88*_MIB, moe_cache_and_staging_estimate_bytes=900*_MIB,
         compute_buffer_estimate_bytes=140*_MIB, device_available_bytes=20000*_MIB,
@@ -47,3 +47,13 @@ def test_host_requires_measured_counters_and_headroom():
     assert not _eligible(host | {"swap_source": "unavailable"})
     assert not _eligible(host | {"available_memory_bytes": _MIB})
     assert not _eligible(host | {"derived_pressure": "warning"})
+
+
+def test_file_only_geometry_is_explicit_and_never_admits():
+    native = _native() | {"file_only_geometry": True, "model_buffer_estimate_bytes": 2900*_MIB}
+    with pytest.raises(ValueError):
+        parse_candidate_fit(json.dumps(native), ctx_size=1024, cache_mib=1024)
+    parsed = parse_candidate_fit(json.dumps(native), ctx_size=1024, cache_mib=1024, file_only=True)
+    result = diagnostic_budget(parsed, {"available_memory_bytes": 8000*_MIB, "available_memory_source": "measured"}, ResourcePolicySettings())
+    assert result["plan"]["candidate_cache_bytes"] is None
+    assert result["plan"]["load_authorized"] is False

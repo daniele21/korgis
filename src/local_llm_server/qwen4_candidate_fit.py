@@ -31,14 +31,15 @@ _BOUNDS = ("static_weights", "ple_working_set", "context_cache", "compute_peak",
            "host_maps_and_scales", "io_staging", "kernel_page_cache", "runtime_overhead")
 
 
-def parse_candidate_fit(stdout: str, *, ctx_size: int, cache_mib: int) -> dict:
+def parse_candidate_fit(stdout: str, *, ctx_size: int, cache_mib: int, file_only: bool = False) -> dict:
     if len(stdout) > 4096:
         raise ValueError("invalid_candidate_fit_output")
     raw = json.loads(stdout)
     numbers = ("context_tokens", "ubatch_tokens", "cache_requested_bytes",
                *_ESTIMATES, "device_available_bytes", "device_recommended_bytes")
     if (not isinstance(raw, dict)
-            or set(raw) != {"schema", "no_alloc", "inference_exercised", *numbers}
+            or set(raw) != {"schema", "no_alloc", "inference_exercised", "file_only_geometry", *numbers}
+            or raw["file_only_geometry"] is not file_only
             or raw["schema"] != "korgis-qwen4-candidate-fit-v1"
             or raw["no_alloc"] is not True or raw["inference_exercised"] is not False
             or any(type(raw[k]) is not int or not 0 <= raw[k] < 2**63 for k in numbers)
@@ -78,12 +79,12 @@ def _eligible(host: dict) -> bool:
 
 
 def probe(candidate_dir: Path, *, expected_source: str, expected_tree: str,
-          ctx_size: int, cache_mib: int, model_path: Path | None = None) -> dict:
+          ctx_size: int, cache_mib: int, model_path: Path | None = None, file_only: bool = False) -> dict:
     report = {"schema": "korgis-qwen4-candidate-fit-report-v1", "status": "blocked",
               "reason": "not_checked", "load_authorized": False, "inference_exercised": False,
               "resident_discount_applied": False, "device_memory_safety_claim": False,
               "source": "native_no_alloc_estimates_not_physical_ram",
-              "ctx_size": ctx_size, "cache_mib": cache_mib, "identity": None,
+              "ctx_size": ctx_size, "cache_mib": cache_mib, "file_only_geometry": file_only, "identity": None,
               "model_manifest_sha256": None, "host_before": None, "host_after": None,
               "native_estimates": None, "automatic_cache_budget": None}
     observer = None
@@ -118,7 +119,10 @@ def probe(candidate_dir: Path, *, expected_source: str, expected_tree: str,
         with tempfile.TemporaryDirectory(prefix="korgis-qwen4-fit-") as scratch:
             env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": scratch,
                    "TMPDIR": scratch, "LC_ALL": "C"}
-            result = subprocess.run([str(binary), str(model_path.resolve()), str(ctx_size), str(cache_mib)],
+            args = [str(binary), str(model_path.resolve()), str(ctx_size), str(cache_mib)]
+            if file_only:
+                args.append("--file-only")
+            result = subprocess.run(args,
                 cwd=scratch, env=env, capture_output=True, text=True, timeout=90, check=True)
         report["host_after"] = _host(observer)
         if not receipt.matches_file(model_path):
@@ -127,7 +131,7 @@ def probe(candidate_dir: Path, *, expected_source: str, expected_tree: str,
             raise ValueError("diagnostic_host_headroom_unavailable_after_probe")
         if report["host_after"]["swap_used_bytes"] > report["host_before"]["swap_used_bytes"] + 128*_MIB:
             raise ValueError("diagnostic_swap_growth")
-        native = parse_candidate_fit(result.stdout, ctx_size=ctx_size, cache_mib=cache_mib)
+        native = parse_candidate_fit(result.stdout, ctx_size=ctx_size, cache_mib=cache_mib, file_only=file_only)
         report["native_estimates"] = native
         report["automatic_cache_budget"] = diagnostic_budget(native, report["host_after"], settings)
         report.update(status="estimated", reason="diagnostic_only")
@@ -150,10 +154,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model-path", type=Path)
     parser.add_argument("--ctx-size", type=int, default=1024)
     parser.add_argument("--cache-mib", type=int, default=1024)
+    parser.add_argument("--file-only", action="store_true", help="Estimate compact expert and PLE graph; no physical claim")
     args = parser.parse_args(argv)
     report = probe(args.candidate_dir.expanduser(), expected_source=args.expected_source,
         expected_tree=args.expected_tree, ctx_size=args.ctx_size, cache_mib=args.cache_mib,
-        model_path=args.model_path.expanduser() if args.model_path else None)
+        model_path=args.model_path.expanduser() if args.model_path else None, file_only=args.file_only)
     print(json.dumps(report, sort_keys=True, indent=2))
     return 0 if report["status"] == "estimated" else 2
 

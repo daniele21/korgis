@@ -23,6 +23,7 @@ on:
       - "scripts/native/qwen4_ple_pread.patch"
       - "scripts/native/qwen4_compact_scheduler.patch"
       - "scripts/native/qwen4_wave_lookahead.patch"
+      - "scripts/native/qwen4_ple_file_only.patch"
       - "scripts/native/run_expert_reader_smoke.py"
       - "scripts/native/expert_read_pipeline.h"
       - "tests/native/expert_range_reader_test.cpp"

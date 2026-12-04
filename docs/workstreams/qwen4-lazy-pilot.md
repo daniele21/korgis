@@ -164,18 +164,12 @@ CPU mmap requires ordinary CPU buffers (`--no-repack`). Compare cache 0/1024/204
 ## DwarfStar convergence
 
 [ds4 b3f5018](https://github.com/antirez/ds4/tree/b3f50180ec2c7324892be1f50bc83555ccb8d5e7): selected reads, bounded staging and overlap. Extend v1.1.1's existing shared cache banks; do not transplant the older fork's per-layer cache or global mmap disable. Preserve PLE/routing/scales/reduction; reject host fallback/CPU-share.
-Q4-5a: reader, PLE and CPU GGML PASS. Q4-5b: offsets/FDs, LRU banks, synced upload; distinct build identity. Strict: one device/sequence, no host fallback, bounded banks, cold routed ranges. `KORGIS_QWEN_ADAPTIVE_PREFILL=1` enables up to 32 tokens (default 8), limited by weakest bank before KV/graph allocation. `KORGIS_QWEN_FILE_ONLY=1`: metadata-only expert buffers, no payload load, unmap exclusive interiors, reject original graph weights. `KORGIS_QWEN_PLE_PREAD=1` gathers compact original-type PLE rows with existing scale; lazy mapping retained. Host staging/input each <=32 MiB. `KORGIS_QWEN_IO_PIPELINE=1`: coalesced reads, 1/2/4 workers (`KORGIS_QWEN_IO_WORKERS`), ordered uploads, <=64 MiB staging, I/O stats. Serial retained. No page-cache bypass or admission credit. Wave CPU oracle PASS. `KORGIS_QWEN_COMPACT_PREFILL=1` + adaptive: at most two waves, separate slot maps, same banks, sync before reuse, fail closed. Native model graph pending; physical synthetic routed PASS. `KORGIS_QWEN_WAVE_LOOKAHEAD=1` + compact/pipeline: selected contiguous miss range, <=16 MiB within 64 MiB staging; pread during wave 0, join before upload, reuse bytes. no_alloc counts staging.
+Q4-5a: reader, PLE and CPU GGML PASS. Q4-5b: offsets/FDs, LRU banks, synced upload; distinct build identity. Strict: one device/sequence, no host fallback, bounded banks, cold routed ranges. `KORGIS_QWEN_ADAPTIVE_PREFILL=1` enables up to 32 tokens (default 8), limited by weakest bank before KV/graph allocation. `KORGIS_QWEN_FILE_ONLY=1`: metadata-only expert buffers, no payload load, unmap exclusive interiors, reject original graph weights. `KORGIS_QWEN_PLE_PREAD=1` gathers compact original-type PLE rows with existing scale; lazy mapping retained. Host staging/input each <=32 MiB. `KORGIS_QWEN_IO_PIPELINE=1`: coalesced reads, 1/2/4 workers (`KORGIS_QWEN_IO_WORKERS`), ordered uploads, <=64 MiB staging, I/O stats. Serial retained. No admission credit. Wave CPU oracle PASS. `KORGIS_QWEN_COMPACT_PREFILL=1` + adaptive: at most two waves, separate slot maps, same banks, sync before reuse, fail closed. Physical full graph pending. `KORGIS_QWEN_WAVE_LOOKAHEAD=1` + compact/pipeline: selected contiguous miss range, <=16 MiB within 64 MiB staging; pread during wave 0, join before upload, reuse bytes. no_alloc counts staging.
 
 ## Candidate preflight
 
-[Mac run 47435956797](https://github.com/daniele21/local-runner-infra/actions/runs/47435956797): `a5ee1a0`, tree `589d19b`, artifact 15895355179. Physical Metal F32 routed oracle PASS (copy order, bank reuse, empty wave); CPU PLE/routed and cleanup PASS. No model inference. Verified shards; 32 GiB RAM, 7.89 GiB available, 13.99 GiB swap, derived normal pressure. 1024 MiB cache; partial floor 33.77 GiB, admission REJECT. No discount. Full quantized graph and device memory/performance pending.
+[Physical smoke 47435956797](https://github.com/daniele21/local-runner-infra/actions/runs/47435956797): a5ee1a0 F32 routed PASS, CPU PLE PASS, cleanup PASS; full inference untested. Admission REJECT (33.77 GiB partial floor).
 
-Verify exact-tree artifact ZIP/build/smoke digests. Run `bin/korgis-qwen4-device-smoke` with private temp root and `--require-routed-gpu`.
+[Mac fit 47441054682](https://github.com/daniele21/local-runner-infra/actions/runs/47441054682): 795603c, 3 no_alloc runs PASS; 1024/4096 ctx KV 92,372,992/171,016,192 B, compute 9,496,640/14,999,584 B; 1/2 GiB cache+staging 1,073,307,648/2,145,714,176 B. Metal recommended 26,800,603,136 B; swap unchanged. No physical bounds or discount.
 
-```bash
-uv run --frozen python -m local_llm_server.qwen4_candidate_preflight \
-  --candidate-dir "$CANDIDATE_DIR" --expected-source "$CANDIDATE_SOURCE_SHA" \
-  --expected-tree "$CANDIDATE_TREE" --cache-mib 1024
-```
-
-Defaults to verified shard receipt. No load or admission discount.
+New opt-in `KORGIS_QWEN_PLE_FILE_ONLY=1` requires expert file-only + PLE pread; table metadata-only, original graph weights rejected. Candidate fit `--file-only` constructs compact graph without allocating payloads. Compare estimates on Mac; physical load still blocked.
