@@ -96,3 +96,50 @@ def test_preflight_without_model_receipt_never_authorizes_load(tmp_path, monkeyp
     assert report["load_authorized"] is False
     assert report["inference_exercised"] is False
     assert str(tmp_path) not in str(report)
+
+
+@pytest.mark.parametrize("guard_disabled", [False, True])
+def test_preflight_reports_partial_floor_without_admission_credit(tmp_path, monkeypatch, guard_disabled):
+    from types import SimpleNamespace
+    from local_llm_server.resources import ResourceValue, ResourceValueSource, SystemResourceSnapshot
+    from local_llm_server.artifact_identity import ArtifactVerificationReceipt
+    from local_llm_server.artifact_verification import ArtifactVerificationStore
+
+    _candidate(tmp_path)
+    first = tmp_path / "demo-00001-of-00002.gguf"
+    second = tmp_path / "demo-00002-of-00002.gguf"
+    first.write_bytes(b"a" * 400)
+    second.write_bytes(b"b" * 600)
+    monkeypatch.setattr("platform.system", lambda: "Darwin")
+    monkeypatch.setattr("platform.machine", lambda: "arm64")
+    monkeypatch.setenv("LOCAL_LLM_ARTIFACT_VERIFICATION_DIR", str(tmp_path / "receipts"))
+    receipt = ArtifactVerificationReceipt.for_gguf_bundle("unsloth/Qwen4-35B-A3B-GGUF", first)
+    ArtifactVerificationStore().save(receipt)
+    monkeypatch.setattr("local_llm_server.qwen4_candidate_preflight.inventory",
+                        lambda path: {"status": "described", "inventory": _inventory()})
+    measured = ResourceValueSource.MEASURED
+    observation = SystemResourceSnapshot(
+        0.0, "darwin", ResourceValue(32 * 1024**3, measured, "bytes"),
+        ResourceValue(20 * 1024**3, measured, "bytes"),
+        swap_used_bytes=ResourceValue(0, measured, "bytes"),
+    )
+    monkeypatch.setattr("local_llm_server.qwen4_candidate_preflight.MacOSResourceObserver",
+                        lambda: SimpleNamespace(snapshot=lambda: observation))
+    monkeypatch.delenv("LOCAL_LLM_MEMORY_LIMIT_GIB", raising=False)
+    monkeypatch.delenv("LOCAL_LLM_MEMORY_LIMIT_BYTES", raising=False)
+    monkeypatch.setenv("LOCAL_LLM_HOST_MEMORY_GUARD", "0" if guard_disabled else "1")
+    report = preflight(first, tmp_path, expected_source=_SOURCE, cache_mib=1024)
+    assert report["load_authorized"] is False
+    assert report["resident_discount_applied"] is False
+    assert report["device_memory_safety_claim"] is False
+    assert str(tmp_path) not in str(report)
+    if guard_disabled:
+        assert report["status"] == "blocked"
+        assert report["reason"] == "live_host_guard_required"
+        assert report["conservative_admission_preview"] is None
+    else:
+        assert report["status"] == "described"
+        preview = report["conservative_admission_preview"]
+        assert preview["estimate_bytes"] == 1000 + 1024**3
+        assert preview["envelope"]["complete"] is False
+        assert preview["load_authorized"] is False

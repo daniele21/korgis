@@ -61,6 +61,37 @@ Korgis `main` ancestry and a source manifest; the preview is in `dev`.
 requirements simply to collect evidence. See issue #255 for the bounded
 evidence campaign and the required integration path.
 
+## Qwen4 file-only candidate: diagnostic qualification
+
+Experimental builds from the Qwen4 pilot have a distinct patched source
+commit and executable digest; do not identify them as official v1.1.1.
+Use only a reviewed candidate artifact and the exact trusted build checkout SHA.
+This read-only diagnostic does not launch a binary, download a model, reserve
+memory, change admission policy, or prove that Qwen4 fits:
+
+```bash
+uv run --frozen python -m local_llm_server.qwen4_candidate_preflight \
+  --model-path "$MODEL_PATH" --candidate-dir "$CANDIDATE_DIR" \
+  --expected-source "$CANDIDATE_SOURCE_SHA" --cache-mib 1024
+```
+
+Use the already verified two-shard receipt; repeat with 2048 MiB if needed.
+A described result separates serialized payload, configured device-bank
+capacity and staging ceiling. PLE working set, KV/recurrent state, compute
+peak, host maps/scales, page cache and physical peak remain unknown.
+The canonical preview retains full shard bytes plus cache and is a partial
+floor, never a live reservation. No result authorizes a model load.
+
+Real inference requires an approved exact source and live admission; do not
+dispatch unreviewed feature code as a privileged source-owned task or bypass
+host guards. Record negative results and cleanup as usual. Compare baseline
+official lazy, official native cache, candidate serial with mappings,
+candidate serial file-only, candidate pipelined file-only and adaptive
+prefill separately; the candidate's strict cache path differs from official
+native cache. For comparable throughput runs use identical artifact, prompt,
+generation settings, cache budget, context and thermal/host conditions.
+Measure cold/warm runs separately; do not flush global OS caches.
+
 ## llama.cpp v1.0.0 — release-only representative Mac evidence
 
 This campaign is distinct from the deterministic Linux pinned-tag CLI smoke
