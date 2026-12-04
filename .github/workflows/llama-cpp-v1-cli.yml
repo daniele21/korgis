@@ -145,4 +145,7 @@ jobs:
           BINARY="$RUNNER_TEMP/korgis-llama-v1/v1.1.1-1579b02/bin/llama-server"
           "$BINARY" --version
           test -s "$RUNNER_TEMP/korgis-llama-v1/v1.1.1-1579b02/build-identity.json"
+          FIT="$RUNNER_TEMP/korgis-llama-v1/v1.1.1-1579b02/bin/llama-fit-params"
+          "$FIT" --version
+          "$FIT" --help 2>&1 | grep -- --fit-print
           echo "Native build/CLI only; no model executed."

@@ -92,7 +92,9 @@ cmake -S "$SOURCE" -B "$BUILD" \
   -DLLAMA_USE_PREBUILT_UI=OFF \
   -DGGML_METAL=ON \
   -DGGML_METAL_EMBED_LIBRARY=ON
-cmake --build "$BUILD" --config Release --target llama-server --parallel 3
+TARGETS=(llama-server)
+if [[ "$RELEASE" == v1.1.1 ]]; then TARGETS+=(llama-fit-params); fi
+cmake --build "$BUILD" --config Release --target "${TARGETS[@]}" --parallel 3
 
 # Move, do not merely copy: the original build-directory dylibs must be
 # absent when we probe this relocated artifact. Link own libraries statically
@@ -124,8 +126,22 @@ for flag in "${FLAGS[@]}"; do
 done
 
 HASH="$(shasum -a 256 "$BINARY" | awk '{print $1}')"
-printf '{"upstream":"ggml-org/llama.cpp","tag":"%s","source_commit":"%s","binary_sha256":"%s","backend":"metal"}\n' \
-  "$RELEASE" "$SOURCE_COMMIT" "$HASH" > "$STAGE/build-identity.json"
+if [[ "$RELEASE" == v1.1.1 ]]; then
+  FIT="$STAGE/bin/llama-fit-params"
+  test -x "$FIT"
+  FIT_VERSION="$("$FIT" --version 2>&1)"
+  FIT_HELP="$("$FIT" --help 2>&1)"
+  if [[ "$FIT_VERSION" != *"$SHORT_COMMIT"* || "$FIT_HELP" != *--fit-print* || "$FIT_HELP" != *--lazy-mode* ]]; then
+    echo "Error: fit diagnostic lacks expected release/options." >&2
+    exit 1
+  fi
+  FIT_HASH="$(shasum -a 256 "$FIT" | awk '{print $1}')"
+  printf '{"upstream":"ggml-org/llama.cpp","tag":"%s","source_commit":"%s","binary_sha256":"%s","fit_binary_sha256":"%s","backend":"metal"}\n' \
+    "$RELEASE" "$SOURCE_COMMIT" "$HASH" "$FIT_HASH" > "$STAGE/build-identity.json"
+else
+  printf '{"upstream":"ggml-org/llama.cpp","tag":"%s","source_commit":"%s","binary_sha256":"%s","backend":"metal"}\n' \
+    "$RELEASE" "$SOURCE_COMMIT" "$HASH" > "$STAGE/build-identity.json"
+fi
 
 # Same-filesystem rename: atomic promotion, no PATH/config/runtime changes.
 mv "$STAGE" "$DESTINATION"

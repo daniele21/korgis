@@ -46,3 +46,18 @@ external evaluation; require a current all-shard receipt and public identity. Do
 older experimental backend or enable the projector. A safe refusal is valid.
 Do not equate metadata arithmetic or hosted
 CLI build with physical RAM availability. No pilot started yet.
+
+
+## Native allocation estimate before real inference
+
+Official v1.1.1 `llama-fit-params --fit-print on` uses no_alloc model
+metadata and a diagnostic context (upstream common/fit.cpp). The same
+versioned installer now includes and hashes the tool. A read-only probe
+requires an all-shard receipt, normal derived pressure and verified
+tool digest. It does not apply returned fit settings or launch a server.
+The fixed all-layer estimate reports host and device model/context/compute
+MiB converted to bytes; these are not physical peak/unified memory.
+Do not discount the serving envelope from these numbers. First obtain a
+1024-context estimate, then 8192 (canonical MCB) only if the host remains
+safe. Real generation/reclamation and actual RAM calibration remain
+blocked pending target-Mac evidence and canonical admission.

@@ -1,0 +1,140 @@
+"""Pinned Qwen4 native allocation-estimate diagnostic; never authorizes inference.
+
+Uses llama-fit-params --fit-print on, whose v1.1.1 implementation creates
+a no_alloc model and a diagnostic context. Estimates are not observed RSS,
+unified-memory peak or a Korgis admission input.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import platform
+import re
+import subprocess
+from pathlib import Path
+from typing import Any
+
+from .artifact_identity import sha256_file
+from .artifact_verification import ArtifactVerificationStore
+from .llama_server_compat import LLAMA_CPP_V111_RELEASE_COMMIT, parse_llama_server_version
+from .resources import classify_memory_pressure
+from .resources_macos import MacOSResourceObserver
+
+_MODEL_ID = "unsloth/Qwen4-35B-A3B-GGUF"
+_ROW = re.compile(r"([A-Za-z0-9_.-]{1,32})\s+(\d{1,9})\s+(\d{1,9})\s+(\d{1,9})")
+_MIB = 1024**2
+
+
+def parse_fit_rows(stdout: str) -> list[dict[str, object]]:
+    rows = []
+    seen = set()
+    for line in stdout.splitlines():
+        if not line.strip():
+            continue
+        match = _ROW.fullmatch(line.strip())
+        if not match or match[1] in seen or len(rows) >= 16:
+            raise ValueError("unexpected_native_fit_output")
+        seen.add(match[1])
+        rows.append({"device": match[1], "model_estimate_bytes": int(match[2]) * _MIB,
+                     "context_estimate_bytes": int(match[3]) * _MIB,
+                     "compute_estimate_bytes": int(match[4]) * _MIB})
+    if "Host" not in seen or len(rows) < 2:
+        raise ValueError("native_fit_device_rows_unavailable")
+    return rows
+
+
+def _run(args: list[str], timeout: int) -> subprocess.CompletedProcess:
+    return subprocess.run(args, capture_output=True, text=True, check=True, timeout=timeout)
+
+
+def _host(observer: Any) -> dict:
+    snapshot = observer.snapshot()
+    return {
+        "available_memory_bytes": snapshot.available_memory_bytes.value,
+        "available_memory_source": snapshot.available_memory_bytes.source.value,
+        "total_memory_bytes": snapshot.total_memory_bytes.value,
+        "swap_used_bytes": snapshot.swap_used_bytes.value,
+        "swap_source": snapshot.swap_used_bytes.source.value,
+        "derived_pressure": classify_memory_pressure(snapshot).value,
+    }
+
+
+def probe(model_path: Path, install_dir: Path, *, ctx_size: int) -> dict:
+    report = {
+        "schema": "korgis-qwen4-native-fit-v1", "status": "blocked",
+        "reason": "not_checked", "load_authorized": False, "inference_exercised": False,
+        "resident_discount_applied": False, "device_memory_safety_claim": False,
+        "source": "native_estimate_not_measured", "ctx_size": ctx_size,
+        "model_manifest_sha256": None, "artifact_size_bytes": None,
+        "fit_binary_sha256": None, "backend_commit": LLAMA_CPP_V111_RELEASE_COMMIT,
+        "host_before": None, "host_after": None, "device_estimates": None,
+    }
+    try:
+        if platform.system() != "Darwin" or platform.machine() != "arm64":
+            raise ValueError("apple_silicon_required")
+        if type(ctx_size) is not int or ctx_size not in (1024, 4096, 8192):
+            raise ValueError("unsupported_probe_context")
+        if any(key.startswith("LLAMA_ARG_") for key in os.environ):
+            raise ValueError("native_environment_override_present")
+        receipt = ArtifactVerificationStore().valid_for_file(_MODEL_ID, model_path)
+        if receipt is None or len(receipt.shards) != 2:
+            raise ValueError("verified_qwen4_bundle_required")
+        report.update(model_manifest_sha256=receipt.sha256, artifact_size_bytes=receipt.size_bytes)
+        metadata = json.loads((install_dir / "build-identity.json").read_text(encoding="utf-8"))
+        if metadata.get("source_commit") != LLAMA_CPP_V111_RELEASE_COMMIT or metadata.get("backend") != "metal":
+            raise ValueError("wrong_installer_source")
+        binary = install_dir / "bin" / "llama-fit-params"
+        digest = sha256_file(binary)
+        if digest != metadata.get("fit_binary_sha256"):
+            raise ValueError("fit_binary_digest_mismatch")
+        report["fit_binary_sha256"] = digest
+        observer = MacOSResourceObserver()
+        report["host_before"] = _host(observer)
+        if report["host_before"]["derived_pressure"] != "normal":
+            raise ValueError("host_pressure_not_normal")
+        version = _run([str(binary), "--version"], 10)
+        identity = parse_llama_server_version(version.stdout + "\n" + version.stderr)
+        if identity is None or not identity.matches_v111_release:
+            raise ValueError("fit_binary_identity_mismatch")
+        # No model download, server listener, native fit application or inference.
+        # Fixed all-layer request; this is not the eventual auto-fit runtime.
+        result = _run([
+            str(binary), "--model", str(model_path), "--fit-print", "on",
+            "--load-mode", "mmap", "--lazy-mode", "on", "--gpu-layers", "all",
+            "--ctx-size", str(ctx_size), "--parallel", "1",
+            "--batch-size", "128", "--ubatch-size", "128", "--flash-attn", "on",
+        ], 90)
+        report["host_after"] = _host(observer)
+        if not receipt.matches_file(model_path):
+            raise ValueError("bundle_changed_during_probe")
+        if report["host_after"]["derived_pressure"] != "normal":
+            raise ValueError("host_pressure_not_normal_after_probe")
+        report.update(status="estimated", reason="diagnostic_only",
+                      device_estimates=parse_fit_rows(result.stdout),
+                      effective_probe_settings={"gpu_layers": "all", "load_mode": "mmap",
+                                                "lazy_mode": "on", "parallel": 1,
+                                                "batch_size": 128, "ubatch_size": 128,
+                                                "flash_attn": True})
+    except ValueError as exc:
+        reason = str(exc)
+        report["reason"] = reason if re.fullmatch(r"[a-z0-9_]+", reason) else "invalid_probe"
+    except (OSError, subprocess.SubprocessError, TypeError, AttributeError):
+        report["reason"] = "native_probe_unavailable_or_failed"
+    return report
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model-path", required=True, type=Path)
+    parser.add_argument("--install-dir", required=True, type=Path)
+    parser.add_argument("--ctx-size", type=int, default=1024)
+    args = parser.parse_args(argv)
+    result = probe(args.model_path.expanduser(), args.install_dir.expanduser(),
+                   ctx_size=args.ctx_size)
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 0 if result["status"] == "estimated" else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

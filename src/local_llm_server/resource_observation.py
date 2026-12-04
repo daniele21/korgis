@@ -229,6 +229,7 @@ def resource_observation_payload(
             "server_process_rss_bytes": _value_payload(system.process_rss_bytes),
             "accelerator_memory_bytes": _value_payload(system.accelerator_memory_bytes),
             "thermal_pressure": _value_payload(system.thermal_pressure),
+            "swap_used_bytes": _value_payload(system.swap_used_bytes),
         },
         "runtimes": runtimes,
     }
