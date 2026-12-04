@@ -238,6 +238,87 @@ int main(int argc, char ** argv) {
     } catch (const std::runtime_error &) {}
     assert(pool.run(jobs, [](const auto &, void *, std::size_t) { return true; },
         [](const auto &, const void *) {}));
+    // Shared staging geometry: the reserve is part of, not additional to,
+    // the 64 MiB ceiling. Probe edge cases without large allocations.
+    using pipeline = korgis::ssd::read_pipeline;
+    for (auto stride : {std::size_t(4), pipeline::budget/4, pipeline::budget/2, pipeline::budget-1}) {
+        const auto reserve = std::min<std::size_t>(16ull*1024*1024, pipeline::budget-stride);
+        for (auto workers : {1u, 2u, 4u}) {
+            const auto g = pipeline::layout(stride, workers, reserve);
+            assert(g.slab >= stride && g.slots >= 1 && g.bytes() <= pipeline::budget);
+            assert(g.lookahead == reserve && g.workers >= 1);
+        }
+    }
+    assert(korgis::ssd::first_selected_run({1,2,4,5}, 8).count == 2);
+    assert(korgis::ssd::first_selected_run({1,2,4,5}, 1).count == 1);
+    assert(korgis::ssd::first_selected_run({}, 4).count == 0);
+    try {
+        korgis::ssd::first_selected_run({1,1}, 4);
+        assert(false);
+    } catch (const std::invalid_argument &) {}
+
+    pipeline ahead(4, 2, 8);
+    assert(ahead.staging_bytes() == 56 && ahead.lookahead_capacity() == 8);
+    std::promise<void> look_started, release_read;
+    auto look_started_future = look_started.get_future();
+    auto release_future = release_read.get_future();
+    ahead.start_lookahead([&](void * dst, std::size_t cap) {
+        look_started.set_value();
+        if (release_future.wait_for(std::chrono::seconds(2)) != std::future_status::ready) return false;
+        return korgis::ssd::read_experts(fds, 2, 0, 4, 8, 4, 1, 1, dst, cap).status == read_status::ok;
+    });
+    // Simulated compute can run after submission while the selected read is
+    // still pending. No timing assertion about actual SSD/GPU throughput.
+    assert(look_started_future.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    assert(ahead.lookahead_data() == nullptr);
+    try {
+        ahead.run(jobs, [](const auto &, void *, std::size_t) { return true; },
+            [](const auto &, const void *) {});
+        assert(false);
+    } catch (const std::logic_error &) {}
+    release_read.set_value();
+    assert(ahead.wait_lookahead());
+    std::array<unsigned char, 10> look_out{};
+    look_out.front() = look_out.back() = 0xcc;
+    std::size_t reused = 0;
+    calls = 0;
+    assert(korgis::ssd::read_with_lookahead(0, 2, 4, look_out.data()+1, 8, {1,1},
+        ahead.lookahead_data(), ahead.lookahead_capacity(), reused,
+        [&](std::size_t first, std::size_t count, void * dst, std::size_t cap) {
+            ++calls;
+            assert(first == 0 && count == 1);
+            return korgis::ssd::read_experts(fds, 2, 0, 4, 8, 4, first, count, dst, cap).status == read_status::ok;
+        }));
+    assert(calls == 1 && reused == 4 && look_out[1] == 'a' && look_out[5] == 'b');
+    assert(look_out.front() == 0xcc && look_out.back() == 0xcc);
+    ahead.clear_lookahead();
+    assert(ahead.lookahead_data() == nullptr);
+    ahead.start_lookahead([](void *, std::size_t) { return false; });
+    assert(!ahead.wait_lookahead() && ahead.lookahead_data() == nullptr);
+    ahead.clear_lookahead();
+    ahead.start_lookahead([](void *, std::size_t) -> bool { throw std::runtime_error("read"); });
+    try {
+        ahead.wait_lookahead();
+        assert(false);
+    } catch (const std::runtime_error &) {}
+    ahead.clear_lookahead();
+    ahead.start_lookahead([](void *, std::size_t) { return true; });
+    assert(ahead.wait_lookahead());
+    ahead.clear_lookahead();
+    // Middle intersection must read only the leading and trailing ranges.
+    std::array<unsigned char, 12> mixed{};
+    const std::array<unsigned char, 4> middle{{9,9,9,9}};
+    std::vector<std::size_t> read_ids;
+    assert(korgis::ssd::read_with_lookahead(3, 3, 4, mixed.data(), mixed.size(), {4,1},
+        middle.data(), middle.size(), reused,
+        [&](std::size_t first, std::size_t count, void * dst, std::size_t) {
+            read_ids.push_back(first);
+            assert(count == 1);
+            std::memset(dst, static_cast<int>(first), 4);
+            return true;
+        }));
+    assert((read_ids == std::vector<std::size_t>{3,5}) && reused == 4);
+    assert(mixed[0] == 3 && mixed[4] == 9 && mixed[8] == 5);
     std::array<unsigned char, 10> rows{};
     rows.front() = rows.back() = 0xcc;
     std::vector<uint32_t> remap;
