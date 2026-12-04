@@ -1,0 +1,288 @@
+// Linked to the exact patched llama core, not a second mmap implementation.
+// Synthetic bytes only; Release builds use explicit checks, never assert().
+#include "llama-mmap.h"
+#include "korgis-expert-range-reader.h"
+#include "ggml.h"
+#include "ggml-backend.h"
+#include "ggml-cpu.h"
+#include "korgis-expert-read-pipeline.h"
+#include "korgis-selected-row-reader.h"
+#include <array>
+#include <cmath>
+#include <cstring>
+
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <fcntl.h>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <sys/mman.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#endif
+#include <unistd.h>
+#include <vector>
+
+static void require(bool condition, const char * message) {
+    if (!condition) throw std::runtime_error(message);
+}
+
+struct temporary_file {
+    std::string path;
+    int fd = -1;
+    explicit temporary_file(const char * root) : path(std::string(root) + "/korgis-file-only-XXXXXX") {
+        fd = mkstemp(path.data());
+        require(fd >= 0, "mkstemp failed");
+    }
+    ~temporary_file() {
+        if (fd >= 0) close(fd);
+        unlink(path.c_str());
+    }
+};
+
+struct retained_fd {
+    int value = -1;
+    ~retained_fd() { if (value >= 0) close(value); }
+};
+
+static bool is_mapped(void * address, size_t page) {
+#ifdef __APPLE__
+    // Darwin mincore reports page state, not the existence of a VM region.
+    // mach_vm_region returns the next region when the address lies in a hole.
+    const auto target = reinterpret_cast<mach_vm_address_t>(address);
+    mach_vm_address_t start = target;
+    mach_vm_size_t size = 0;
+    vm_region_basic_info_data_64_t info {};
+    mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t object = MACH_PORT_NULL;
+    const kern_return_t rc = mach_vm_region(mach_task_self(), &start, &size,
+        VM_REGION_BASIC_INFO_64, reinterpret_cast<vm_region_info_t>(&info), &count, &object);
+    if (object != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), object);
+    if (rc == KERN_INVALID_ADDRESS) return false;
+    require(rc == KERN_SUCCESS, "mach_vm_region failed");
+    if (start > target) return false;
+    require(target - start < size && page <= size - (target - start),
+            "VM region does not contain complete page");
+    return true;
+#else
+    unsigned char state = 0;
+    errno = 0;
+    const int rc = mincore(address, page, &state);
+    if (rc == 0) return true;
+    require(errno == ENOMEM, "unexpected mincore failure");
+    return false;
+#endif
+}
+
+// Real GGML routed matmul/SwiGLU/down operations, resident vs selected reads.
+// Synthetic F32 CPU only; not the production Qwen cache or Metal execution.
+static void routed_equivalence(const char * root) {
+    constexpr int width = 32, experts = 8, selected = 2, tokens = 3, slots = 3;
+    constexpr size_t stride = width*width*sizeof(float), tensor_bytes = experts*stride;
+    temporary_file file(root);
+    std::array<std::vector<float>, 3> original;
+    for (size_t p = 0; p < original.size(); ++p) {
+        auto & weights = original[p];
+        weights.resize(experts*width*width);
+        for (size_t i = 0; i < weights.size(); ++i) {
+            weights[i] = float(int((i*13 + i/(width*width)*7 + p*11) % 31)-15)/128.0f;
+        }
+        require(pwrite(file.fd, weights.data(), tensor_bytes, p*tensor_bytes)
+                == static_cast<ssize_t>(tensor_bytes), "routed fixture write");
+    }
+    const std::array<int32_t, selected*tokens> routes{7, 1, 3, 7, 1, 3};
+    const std::array<int32_t, slots> slot_experts{3, 7, 1};
+    std::array<int32_t, selected*tokens> mapped{};
+    for (size_t i = 0; i < routes.size(); ++i) {
+        const auto found = std::find(slot_experts.begin(), slot_experts.end(), routes[i]);
+        require(found != slot_experts.end(), "fixture missing route");
+        mapped[i] = static_cast<int32_t>(found - slot_experts.begin());
+    }
+    auto compute = [&](bool streamed) {
+        std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx(
+            ggml_init({8*1024*1024, nullptr, false}), &ggml_free);
+        require(ctx != nullptr, "routed compute context");
+        auto * input = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, width, 1, tokens);
+        auto * ids = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_I32, selected, tokens);
+        for (int i = 0; i < width*tokens; ++i) {
+            static_cast<float *>(input->data)[i] = float(i%11 - 5)/32.0f;
+        }
+        std::memcpy(ids->data, streamed ? mapped.data() : routes.data(), sizeof(routes));
+        std::array<ggml_tensor *, 3> weights{};
+        for (size_t p = 0; p < weights.size(); ++p) {
+            weights[p] = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, width, width,
+                                           streamed ? slots : experts);
+            if (!streamed) {
+                std::memcpy(weights[p]->data, original[p].data(), tensor_bytes);
+                continue;
+            }
+            struct fill { int expert; int slot; };
+            std::vector<fill> fills;
+            for (int s = 0; s < slots; ++s) fills.push_back({slot_experts[s], s});
+            korgis::ssd::read_pipeline pipe(stride);
+            const auto chunks = korgis::ssd::coalesce_fills(fills, pipe.capacity()/stride);
+            size_t bytes = 0;
+            require(pipe.run(chunks,
+                [&](const auto & c, void * dst, size_t cap) {
+                    const auto checked_read = [&](int fd, void * out, size_t n, off_t off) -> ssize_t {
+                        const auto relative = static_cast<size_t>(off) - p*tensor_bytes;
+                        if (relative >= tensor_bytes || n > tensor_bytes-relative ||
+                                relative % stride || n % stride) { errno = EIO; return -1; }
+                        for (size_t e = relative/stride; e < (relative+n)/stride; ++e) {
+                            if (std::find(slot_experts.begin(), slot_experts.end(), e)
+                                    == slot_experts.end()) { errno = EIO; return -1; }
+                        }
+                        bytes += n;
+                        return ::pread(fd, out, n, off);
+                    };
+                    const auto r = korgis::ssd::detail::read_experts_with(&file.fd, 1, 0,
+                        p*tensor_bytes, tensor_bytes, stride, c.expert, c.count, dst, cap, checked_read);
+                    return r.status == korgis::ssd::read_status::ok;
+                },
+                [&](const auto & c, const void * src) {
+                    std::memcpy(static_cast<unsigned char *>(weights[p]->data)+c.slot*stride,
+                                src, c.count*stride);
+                }), "routed selected reads failed");
+            require(bytes == slots*stride, "unexpected routed read volume");
+        }
+        auto * gate = ggml_mul_mat_id(ctx.get(), weights[0], input, ids);
+        auto * up = ggml_mul_mat_id(ctx.get(), weights[1], input, ids);
+        auto * mid = ggml_swiglu_split(ctx.get(), gate, up);
+        auto * down = ggml_mul_mat_id(ctx.get(), weights[2], mid, ids);
+        auto * graph = ggml_new_graph(ctx.get());
+        ggml_build_forward_expand(graph, down);
+        require(ggml_graph_compute_with_ctx(ctx.get(), graph, 1) == GGML_STATUS_SUCCESS,
+                "routed ggml compute failed");
+        const auto * data = static_cast<const float *>(down->data);
+        return std::vector<float>(data, data+ggml_nelements(down));
+    };
+    const auto resident = compute(false), streamed = compute(true);
+    require(resident.size() == streamed.size(), "routed result shape");
+    bool nonzero = false;
+    for (size_t i = 0; i < resident.size(); ++i) {
+        require(std::isfinite(resident[i]) && std::isfinite(streamed[i]) &&
+                std::abs(resident[i]-streamed[i]) <= 1e-6f, "routed result mismatch");
+        nonzero |= resident[i] != 0.0f;
+    }
+    require(nonzero, "trivial routed result");
+    std::puts("PASS: synthetic F32 CPU GGML routed equivalence and exact selected reads");
+}
+
+// Same GGML gather used by Qwen's PLE graph, with duplicate/out-of-order
+// rows and the same post-gather scale. CPU F32 control, not a full model.
+static void ple_equivalence(const char * root) {
+    constexpr int width = 32, nrows = 12;
+    constexpr size_t stride = width*sizeof(float);
+    const std::vector<uint32_t> ids{9, 1, 2, 9, 5, 1};
+    std::vector<float> table(width*nrows);
+    for (size_t i = 0; i < table.size(); ++i) table[i] = float(int(i%113)-56)/16.0f;
+    temporary_file file(root);
+    require(pwrite(file.fd, table.data(), table.size()*sizeof(float), 0)
+            == static_cast<ssize_t>(table.size()*sizeof(float)), "PLE fixture write");
+    std::vector<float> compact(width*ids.size(), 0);
+    std::vector<uint32_t> remap;
+    size_t ranges = 0, bytes = 0;
+    auto read = [&](int fd, void * dst, size_t n, off_t off) -> ssize_t {
+        ++ranges;
+        bytes += n;
+        if (off < 0 || off % stride || n % stride) { errno = EIO; return -1; }
+        for (size_t row = static_cast<size_t>(off)/stride; row < (static_cast<size_t>(off)+n)/stride; ++row) {
+            if (std::find(ids.begin(), ids.end(), row) == ids.end()) { errno = EIO; return -1; }
+        }
+        return ::pread(fd, dst, n, off);
+    };
+    require(korgis::ssd::gather_rows(&file.fd, 1, 0, 0, table.size()*sizeof(float),
+        stride, ids, compact.data(), compact.size()*sizeof(float), remap, read), "PLE gather failed");
+    require(ranges == 3 && bytes == 4*stride, "PLE read extent mismatch");
+    auto compute = [&](const std::vector<float> & source, const std::vector<uint32_t> & row_ids) {
+        std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx(
+            ggml_init({2*1024*1024, nullptr, false}), &ggml_free);
+        require(ctx != nullptr, "PLE context");
+        auto * weights = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, width, source.size()/width);
+        auto * rows = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_I32, row_ids.size());
+        std::memcpy(weights->data, source.data(), source.size()*sizeof(float));
+        for (size_t i = 0; i < row_ids.size(); ++i) static_cast<int32_t *>(rows->data)[i] = row_ids[i];
+        auto * result = ggml_scale(ctx.get(), ggml_get_rows(ctx.get(), weights, rows), 0.75f);
+        auto * graph = ggml_new_graph(ctx.get());
+        ggml_build_forward_expand(graph, result);
+        require(ggml_graph_compute_with_ctx(ctx.get(), graph, 1) == GGML_STATUS_SUCCESS, "PLE compute");
+        const auto * data = static_cast<const float *>(result->data);
+        return std::vector<float>(data, data+ggml_nelements(result));
+    };
+    require(compute(table, ids) == compute(compact, remap), "PLE gather mismatch");
+    std::puts("PASS: synthetic F32 PLE gather equivalence with exact selected reads");
+}
+
+int main(int argc, char ** argv) {
+    try {
+        require(argc == 2, "temporary root required");
+        const long page_result = sysconf(_SC_PAGESIZE);
+        require(page_result > 0, "page size unavailable");
+        const size_t p = static_cast<size_t>(page_result);
+        temporary_file tmp(argv[1]);
+        require(ftruncate(tmp.fd, static_cast<off_t>(6*p)) == 0, "fixture truncate failed");
+        for (size_t i = 0; i < 6; ++i) {
+            const unsigned char value = static_cast<unsigned char>('A' + i);
+            require(pwrite(tmp.fd, &value, 1, static_cast<off_t>(i*p)) == 1, "fixture write failed");
+        }
+
+        retained_fd shard;
+        std::unique_ptr<llama_mmap> mapping;
+        {
+            llama_file source(tmp.path.c_str(), "rb");
+            shard.value = fcntl(source.file_id(), F_DUPFD_CLOEXEC, 0);
+            require(shard.value >= 0, "descriptor duplication failed");
+            mapping = std::make_unique<llama_mmap>(&source, 0, false,
+                                                   llama_mmap::ranges{{p+1, 5*p-1}});
+        }
+        // The model loader file is gone; both the mapping and retained FD survive.
+        auto * base = static_cast<unsigned char *>(mapping->addr());
+        require(base[p] == 'B' && base[4*p] == 'E', "fixture boundary mismatch");
+        require(is_mapped(base+2*p, p) && is_mapped(base+3*p, p), "fixture mapping absent");
+        mapping->unmap_fragment(p+1, 5*p-1, true);
+        require(!is_mapped(base+2*p, p) && !is_mapped(base+3*p, p), "expert interiors remain mapped");
+        require(is_mapped(base+p, p) && is_mapped(base+4*p, p), "shared boundary page lost");
+        require(base[p] == 'B' && base[4*p] == 'E', "shared boundary payload changed");
+
+        std::vector<unsigned char> staging(p);
+        auto result = korgis::ssd::read_expert(&shard.value, 1, 0, p, 4*p, p, 1,
+                                               staging.data(), staging.size());
+        require(result.status == korgis::ssd::read_status::ok && result.bytes == p,
+                "pread of unmapped expert failed");
+        require(staging[0] == 'C' && staging[1] == 0, "expert bytes mismatch");
+        mapping.reset();
+        result = korgis::ssd::read_expert(&shard.value, 1, 0, p, 4*p, p, 2,
+                                          staging.data(), staging.size());
+        require(result.status == korgis::ssd::read_status::ok && staging[0] == 'D',
+                "pread after mapping destruction failed");
+
+        // Verify the exact ggml zero-sized host-weight buffer assumption used by
+        // the candidate loader. Shape metadata survives without payload storage.
+        std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx(
+            ggml_init({ggml_tensor_overhead()*2, nullptr, true}), &ggml_free);
+        require(ctx != nullptr, "metadata context allocation failed");
+        auto * weight = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F16, 32, 4, 8);
+        std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> buffer(
+            ggml_backend_buft_alloc_buffer(ggml_backend_cpu_buffer_type(), 0),
+            &ggml_backend_buffer_free);
+        require(buffer != nullptr, "metadata buffer allocation failed");
+        ggml_backend_buffer_set_usage(buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+        weight->buffer = buffer.get();
+        require(ggml_backend_buffer_is_host(buffer.get()), "metadata placement is not host");
+        require(ggml_backend_buffer_get_size(buffer.get()) == 0 && weight->data == nullptr,
+                "metadata-only tensor has payload");
+        require(ggml_nbytes(weight) == 32*4*8*2 && weight->nb[2] == 32*4*2,
+                "expert shape or stride changed");
+
+        std::puts("PASS: strict mmap interiors, shared boundary pages, retained pread and metadata-only ggml buffer");
+        routed_equivalence(argv[1]);
+        ple_equivalence(argv[1]);
+        return 0;
+    } catch (const std::exception & exc) {
+        std::fprintf(stderr, "FAIL: %s\n", exc.what());
+        return 1;
+    }
+}

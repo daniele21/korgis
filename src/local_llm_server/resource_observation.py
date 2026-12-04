@@ -18,6 +18,7 @@ from .resources import (
     StandardLibraryResourceObserver,
 )
 from .resources_macos import MacOSResourceObserver, read_process_rss as read_macos_process_rss
+from .resources_macos_native import read_native_process_counters, unavailable_process_counters
 
 
 def _value_payload(value: ResourceValue) -> dict[str, object]:
@@ -175,9 +176,9 @@ def _runtime_process(runtime: Any) -> tuple[int | None, str]:
         return os.getpid(), "server_process"
     if isolation == "subprocess":
         managed = getattr(engine, "process", None)
-        process = getattr(managed, "process", None)
-        pid = getattr(process, "pid", None)
-        if isinstance(pid, int) and pid > 0:
+        backend_pid = getattr(managed, "backend_pid", None)
+        pid = backend_pid() if callable(backend_pid) else None
+        if type(pid) is int and pid > 0:
             return pid, "owned_backend_process"
     return None, "unavailable"
 
@@ -202,6 +203,14 @@ def resource_observation_payload(
             if pid is not None
             else ResourceValue.unavailable("seconds")
         )
+        counters = read_native_process_counters(pid) if pid is not None else unavailable_process_counters()
+        # The backend may exit during observation. Do not retain counters from
+        # a process no longer attributable to this runtime.
+        if scope == "owned_backend_process" and _runtime_process(runtime) != (pid, scope):
+            scope = "unavailable"
+            rss = ResourceValue.unavailable("bytes")
+            cpu = ResourceValue.unavailable("seconds")
+            counters = unavailable_process_counters()
         runtimes.append(
             {
                 "runtime_key": runtime.key,
@@ -215,6 +224,7 @@ def resource_observation_payload(
                 "scope": scope,
                 "process_rss_bytes": _value_payload(rss),
                 "process_cpu_seconds": _value_payload(cpu),
+                **{name: _value_payload(value) for name, value in counters.items()},
             }
         )
 
@@ -229,6 +239,7 @@ def resource_observation_payload(
             "server_process_rss_bytes": _value_payload(system.process_rss_bytes),
             "accelerator_memory_bytes": _value_payload(system.accelerator_memory_bytes),
             "thermal_pressure": _value_payload(system.thermal_pressure),
+            "swap_used_bytes": _value_payload(system.swap_used_bytes),
         },
         "runtimes": runtimes,
     }

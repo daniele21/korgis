@@ -18,3 +18,5 @@ Do not create separate plan/progress/status files for the same workstream. Git h
 - [llama.cpp v1.0.0 Integration](llama-cpp-v1-integration.md) — verified managed llama-server upgrade, optional FP8/MoE capabilities, lifecycle and Apple Silicon evidence.
 
 - [MoE Out-of-Core Pilot](moe-out-of-core-pilot.md) — pinned experimental MoE expert streaming, conservative capacity preview and real-device calibration.
+
+- [Qwen4 Lazy Tensor Pilot](qwen4-lazy-pilot.md) — official backend, multi-shard GGUF and evidence-bound lazy memory accounting.

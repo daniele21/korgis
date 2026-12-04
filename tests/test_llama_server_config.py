@@ -223,3 +223,21 @@ def test_llama_server_v1_fp8_rejects_non_llama_backend(monkeypatch, tmp_path):
 
     with pytest.raises(ValueError, match="FP8 KV cache requires the llama_server backend"):
         build_config(model="demo")
+
+
+def test_v111_lazy_mode_config_is_explicit(monkeypatch, tmp_path):
+    _patch_registry(monkeypatch, tmp_path)
+    assert build_config(model="demo")["llama_server_lazy_mode"] is None
+    monkeypatch.setenv("LOCAL_LLM_SERVER_LAZY_MODE", "on")
+    monkeypatch.setenv("LOCAL_LLM_SERVER_LOAD_MODE", "mmap")
+    assert build_config(model="demo")["llama_server_lazy_mode"] == "on"
+    monkeypatch.setenv("LOCAL_LLM_BACKEND", "llama_cpp")
+    with pytest.raises(ValueError, match="requires the llama_server backend"):
+        build_config(model="demo")
+
+
+def test_v111_invalid_lazy_mode_fails_closed(monkeypatch, tmp_path):
+    _patch_registry(monkeypatch, tmp_path)
+    monkeypatch.setenv("LOCAL_LLM_SERVER_LAZY_MODE", "invalid")
+    with pytest.raises(ValueError, match="llama_server_lazy_mode"):
+        build_config(model="demo")
