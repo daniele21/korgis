@@ -267,3 +267,12 @@ configured, the transient envelope remains unknown and execution is not presente
 measured or derived memory requirement.
 
 Image editing and RGBA-specific public contracts are not part of this first slice.
+
+
+For verified numbered GGUFs, the public identity model object includes
+`artifact_size_bytes` (aggregate verified bytes), `artifact_digest_kind:
+gguf-numbered-shards-v1` and `shard_count`. The digest is an ordered manifest
+of all shard contents, not a single-file hash. A stale or first-shard-only
+receipt/pin cannot establish identity. Older responses may omit these
+optional fields; consumers must not infer a split model's size from the
+first shard path.

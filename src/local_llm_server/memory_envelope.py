@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .core.contracts import InferenceRequest
+from .gguf_artifacts import gguf_bundle_disk_bytes, is_numbered_gguf
 
 _GIB = 1024**3
 _MIB = 1024**2
@@ -212,6 +213,11 @@ def _moe_stream_cache_component(config: Mapping[str, Any]) -> MemoryComponent | 
 
 def _model_weights_component(config: Mapping[str, Any]) -> MemoryComponent:
     explicit = _non_negative_int(config.get("resource_model_weights_bytes"))
+    model_path = config.get("model_path")
+    if model_path and is_numbered_gguf(str(model_path)):
+        full_bytes = gguf_bundle_disk_bytes(str(model_path))
+        return MemoryComponent("model_weights", max(full_bytes, explicit or 0),
+                               "artifact_gguf_shards_full_size")
     if explicit is not None:
         return MemoryComponent("model_weights", explicit, "configured")
 

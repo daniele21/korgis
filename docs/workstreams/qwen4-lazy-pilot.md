@@ -20,7 +20,7 @@ expert-streaming fork. No combined mode or memory discount is qualified.
 | ID | Outcome | Owner | Depends on | Parallel | State |
 | --- | --- | --- | --- | --- | --- |
 | Q4-1 | Exact official release, Metal install and explicit lazy policy | llama-server adapter / installer / CI | pinned source | yes | ACTIVE |
-| Q4-2 | All-shard inventory, identity and conservative accounting | GGUF metadata / artifact owner | local artifact | yes | ACTIVE |
+| Q4-2 | All-shard inventory, identity and conservative accounting | GGUF metadata / artifact owner | local artifact | yes | DONE |
 | Q4-3 | Text-only bounded target-Mac qualification | device evidence / managed lifecycle | Q4-1, Q4-2 | no | BLOCKED |
 | Q4-4 | Evidence-bound lazy resident envelope | memory_envelope / resource owner | Q4-3 | no | BLOCKED |
 | Q4-5 | Combined native expert and embedding streaming | backend experiment | Q4-4 | no | BLOCKED |
@@ -28,9 +28,11 @@ expert-streaming fork. No combined mode or memory discount is qualified.
 ## Acceptance and checkpoint
 
 PRODUCT_FEATURE / INTEGRATION candidate; selector owns validation profile.
-Backend [#298](https://github.com/daniele21/korgis/pull/298) and artifact
-[#299](https://github.com/daniele21/korgis/pull/299) branches start at dev
-`981d422`. Exact-head
+Artifact [#299](https://github.com/daniele21/korgis/pull/299) integrated
+at `65ee169`; backend [#298](https://github.com/daniele21/korgis/pull/298)
+converges on that base. Operator metadata-only inventory: 912 tensors,
+35,184,587,040 disk bytes, 11,520,258,048 PLE bytes,
+20,703,084,544 routed bytes. No local hash or inference proof. Exact-head
 automated gates required; no release promotion. FULL currently blocked
 by expired diskcache exception #286. Upstream lazy auto threshold is
 strictly greater than 4 GiB; Korgis explicit v1.1.1 defaults to off,
@@ -39,7 +41,8 @@ MoE cache configurations. No change to prior version options.
 Use text-only mode; projector separate. Real Mac evidence requires
 reviewed exact binary and complete artifacts, host headroom, matched
 context, one runtime, pressure/swap/TTFT/decode and lifecycle cleanup.
-Keep the Qwen4 entry opt-in until both branches converge. Do not reuse the
+Qwen4 text-only registry entry is explicit, never the default. MCB owns
+external evaluation; require a current all-shard receipt and public identity. Do not reuse the
 older experimental backend or enable the projector. A safe refusal is valid.
 Do not equate metadata arithmetic or hosted
 CLI build with physical RAM availability. No pilot started yet.

@@ -170,6 +170,10 @@ def preflight(
         return blocked("moe_stream_flags_unavailable")
 
     if model_path is not None:
+        from .gguf_artifacts import is_numbered_gguf
+
+        if is_numbered_gguf(model_path):
+            return blocked("split_gguf_unsupported_for_experimental_pilot")
         if not model_path.is_file():
             return blocked("model_artifact_unavailable")
         try:
