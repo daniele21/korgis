@@ -56,6 +56,12 @@ def test_forced_start_bypasses_only_available_memory_gate(monkeypatch, tmp_path)
     monkeypatch.setattr(module, "resolve_sd_server_binary", lambda _: tmp_path / "sd-server")
     launcher = Mock(return_value=["sd-server"])
     monkeypatch.setattr(module, "launch_command", launcher)
+    # No startup path should inspect tensor metadata, even if a diagnostic
+    # parser would fail or take too long on a large artifact.
+    from local_llm_server import video_memory
+    inventory = Mock(side_effect=RuntimeError("diagnostic unavailable"))
+    monkeypatch.setattr(video_memory, "describe_video_memory", inventory)
+    monkeypatch.setattr(module, "describe_video_memory", inventory, raising=False)
     sock = Mock()
     sock.__enter__ = Mock(return_value=sock)
     sock.__exit__ = Mock(return_value=False)
@@ -73,6 +79,8 @@ def test_forced_start_bypasses_only_available_memory_gate(monkeypatch, tmp_path)
     assert result["startup_plan"]["backend_budget_gib"] == 8
     assert result["startup_plan"]["prefetch"] is False
     spawn.assert_called_once()
+    inventory.assert_not_called()
+    assert "memory_diagnostics" not in result["startup_plan"]
     control.close()
 
 

@@ -6,8 +6,10 @@ function runtimeError(raw){set('runtime-error-raw',raw||'');set('runtime-error',
 const API='/api/v1/video-studio';
 const state={runtime:null,caps:null,jobs:[],selected:null,connected:false,busy:false,polling:false,revision:0,image:null,profile:{profile:'automatic',budget_gib:null,prefetch:true,extended_flash_attention:false,vae_direct_convolution:false,residency_trace:false}};
 const request=async(path,body)=>{
-  const response=await fetch(path,{cache:'no-store',...(body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}),signal:AbortSignal.timeout(25000)});
-  const data=await response.json();
+  let response;
+  try{response=await fetch(path,{cache:'no-store',...(body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}),signal:AbortSignal.timeout(25000)});}catch(e){if(e.name==='TimeoutError'||e.name==='AbortError')throw Error('Backend request timed out. Check runtime status before retrying; the request may still be running.');throw e;}
+  const raw=await response.text();let data;
+  try{data=JSON.parse(raw);}catch{throw Error('Backend HTTP '+response.status+': '+(raw.slice(0,500)||'Empty response'));}
   if(!response.ok)throw Error(typeof data.detail==='string'?data.detail:JSON.stringify(data.detail??data));
   return data;
 };
@@ -51,8 +53,11 @@ function renderRuntime(){
   const p=r?.startup_plan;
   const profiles={'automatic':'Automatic','performance':'Prioritize speed','low-memory':'Conserve memory'};
   set('runtime-summary',p?(p.force_low_memory?'Forced streaming · ':profiles[p.profile]+' · ')+p.backend_budget_gib+' GiB budget · '+(p.prefetch?'prefetch on':'prefetch off')+(p.extended_flash_attention?' · auto FA requested':'')+(p.vae_direct_convolution?' · direct VAE requested':'')+(p.residency_trace?' · debug trace':''):(r?.error?'Startup failed':null)||(r?.status==='external'?'External process — stop it before using managed mode':'Next startup: '+profiles[state.profile.profile]+(state.profile.budget_gib?' · '+state.profile.budget_gib+' GiB':' · automatic budget')));
-  $('start').disabled=!state.connected||!enabled||!r?.platform_supported||owned||r?.status==='external'||active()||state.busy||lab.busy;
-  $('force-start').disabled=$('start').disabled;
+  const blocker=!state.connected?'Backend disconnected — check the npm terminal.':!enabled?'Managed runtime disabled. Start Video Studio via npm.':!r?.platform_supported?'Managed video requires Apple Silicon.':lab.busy?'A benchmark owns the runtime. Cancel it in Performance Lab first.':r?.status==='external'?'Another process is listening on the native port. Stop that process before starting.':owned?'Runtime already started. Stop it before changing settings.':active()?'Unfinished jobs block startup. Use Release interrupted jobs when the runtime is stopped.':state.busy?'A runtime request is in progress.':'';
+  $('start').disabled=!!blocker;
+  $('force-start').disabled=!!blocker;
+  set('startup-blocker',blocker);$('startup-blocker').hidden=!blocker||owned;
+  set('force-blocker',blocker);$('force-blocker').hidden=!blocker;
   $('start').hidden=owned||lab.busy;$('stop').hidden=!owned||lab.busy;
   set('applied-runtime',p?'Active: '+p.profile+' · '+p.backend_budget_gib+' GiB · prefetch '+(p.prefetch?'on':'off')+(p.force_low_memory?' · forced streaming':'')+(p.extended_flash_attention?' · auto FA':'')+(p.vae_direct_convolution?' · direct VAE':''):'No active runtime.');
   if(r?.error&&!$('runtime-error-raw').textContent)runtimeError(r.error);

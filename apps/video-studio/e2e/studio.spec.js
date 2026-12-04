@@ -160,3 +160,18 @@ test('forced streaming preserves explicitly requested kernel settings',async({pa
   expect(confirmation).toContain('direct VAE convolution ON');
   expect(calls.at(-1)).toMatchObject({profile:'low-memory',budget_gib:22,prefetch:false,force_low_memory:true,extended_flash_attention:false,vae_direct_convolution:true});
 });
+
+
+test('disabled startup explains an external listener even in the forced-start dialog',async({page})=>{
+  await mockApi(page);
+  await page.route('**/api/v1/video-studio/runtime',route=>route.fulfill({json:{
+    enabled:true,owned:false,status:'external',platform_supported:true,
+  }}));
+  await page.goto('/');
+  await expect(page.locator('#startup-blocker')).toContainText('Another process is listening');
+  await expect(page.getByRole('button',{name:'Start runtime'})).toBeDisabled();
+  await page.getByRole('button',{name:'Runtime settings'}).click();
+  await page.getByText('Start despite low memory',{exact:true}).click();
+  await expect(page.locator('#force-blocker')).toContainText('Another process is listening');
+  await expect(page.getByRole('button',{name:'Start anyway'})).toBeDisabled();
+});
