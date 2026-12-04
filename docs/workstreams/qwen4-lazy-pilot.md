@@ -32,12 +32,12 @@ Artifact [#299](https://github.com/daniele21/korgis/pull/299) integrated
 at `65ee169`; backend [#298](https://github.com/daniele21/korgis/pull/298)
 converges on that base. Operator metadata-only inventory: 912 tensors,
 35,184,587,040 disk bytes, 11,520,258,048 PLE bytes,
-20,703,084,544 routed bytes. No local hash or inference proof. Exact-head
+20,703,084,544 routed bytes. Initial inventory was metadata-only; subsequent verified manifest and exploratory inference are recorded below. Exact-head
 automated gates required; no release promotion. FULL currently blocked
 by expired diskcache exception #286. Upstream lazy auto threshold is
 strictly greater than 4 GiB; Korgis explicit v1.1.1 defaults to off,
-requires mmap for on/auto and rejects native env override and mixed
-explicit SSD expert streaming. A later opt-in native cache experiment is described below. No change to prior version options.
+requires mmap for on/auto and rejects native env overrides and explicit SSD
+expert streaming. Native cache experiment conditions are below; v1.0.0 unchanged.
 Use text-only mode; projector separate. Real Mac evidence requires
 reviewed exact binary and complete artifacts, host headroom, matched
 context, one runtime, pressure/swap/TTFT/decode and lifecycle cleanup.
@@ -156,29 +156,16 @@ resource observation fails closed if the child disappears or is ambiguous.
 Do not compare earlier watchdog-attributed values with corrected samples.
 
 
-## Small-model managed placement canary
+## Small-model managed placement canary (deprioritized)
 
-The independent smaller candidate is Ai2 OLMoE-1B-7B-0924-Instruct
-Q4_K_M (4.21 GB), published file SHA-256 `8c310f1435a1222338fd2d3d974975be9cd908180b644bab0c2a94da1ac32f3f`.
-Official file: https://huggingface.co/allenai/OLMoE-1B-7B-0924-Instruct-GGUF/blob/main/olmoe-1b-7b-0924-instruct-q4_k_m.gguf .
-Use only a locally present, verified exact artifact; no automatic download.
-The registry key is `olmoe-1b-7b-0924-instruct-q4km-pilot`, not a default.
-
-`python -m local_llm_server.moe_placement_canary --model-path LOCAL_FILE
---install-dir INSTALLATION_DIRECTORY --placement auto` defaults to
-a read-only preview. Verify the artifact through `local-llm verify-artifact`
-first. Run CPU placement separately; explicitly pass `--execute` only
-after suitable host headroom and the preview. The pilot uses the existing
-ProductRuntimeManager and ResourceManager, full verified weights plus
-2 GiB configured allowances, no total override, no cache and no downloads.
-A single bounded 16-token request is followed by managed unload and cleanup.
-Host/swap observations and corrected backend counters are captured at
-checkpoints; startup peak and continuous safety are not measured. Stop
-on abnormal pressure, missing swap or >256 MiB swap growth at checkpoints.
-The current reported headroom is expected to be insufficient even for
-this canary. Do not retry on unchanged headroom. It qualifies neither
-Qwen4 PLE nor GPU expert cache; those require independent evidence.
-
+The independent Ai2 OLMoE Q4_K_M candidate is registered as
+`olmoe-1b-7b-0924-instruct-q4km-pilot`. Use the verified local artifact
+with `python -m local_llm_server.moe_placement_canary --model-path LOCAL_FILE
+--install-dir INSTALLATION_DIRECTORY --placement auto`. Default is preview;
+`--execute` requires canonical admission. Full weights plus 2 GiB allowances,
+16-token request, host/process checkpoints and managed cleanup; no continuous
+load-peak measurement. This cannot qualify Qwen4 or justify a discount.
+Do not retry on unchanged insufficient headroom.
 
 ## Functional baseline and focused optimization
 
