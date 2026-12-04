@@ -16,6 +16,7 @@ from .artifact_identity import (
     VerificationState,
 )
 from .artifact_verification import ArtifactVerificationStore, verified_receipt_for_config
+from .gguf_artifacts import is_numbered_gguf
 from .llama_server_compat import probe_llama_server_version
 from .runtime_evidence import RuntimeIdentitySnapshot, build_and_attach_runtime_identity
 from .runtime_identity import BackendIdentity, backend_identity, local_hardware_profile
@@ -118,6 +119,14 @@ def _verified_artifact_evidence(
     store: ArtifactVerificationStore | None,
 ) -> tuple[str | None, int | None]:
     explicit = cfg.get("artifact_sha256")
+    # A legacy single-file pin cannot establish a numbered model identity.
+    if is_numbered_gguf(str(cfg.get("model_path") or "")):
+        receipt = verified_receipt_for_config(cfg, store=store)
+        if receipt is None or not receipt.shards:
+            return None, None
+        if explicit is not None and explicit != receipt.sha256:
+            return None, None
+        return receipt.sha256, receipt.size_bytes
     if isinstance(explicit, str) and _valid_sha256(explicit):
         return explicit.lower(), _optional_size(cfg.get("artifact_size_bytes"))
 

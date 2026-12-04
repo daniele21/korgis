@@ -1,0 +1,113 @@
+"""Path-free Qwen4 PLE and routed-expert inventory (no inference)."""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+from pathlib import Path
+
+from .artifact_identity import ArtifactVerificationReceipt
+from .gguf_metadata import InventoryError, bundle_headers
+from .memory_envelope import resident_memory_envelope
+
+_GIB = 1024**3
+_KEYS = {"qwen4exp.expert_count", "qwen4exp.expert_used_count", "qwen4exp.block_count"}
+_ROUTED = re.compile(r"blk\.(\d{1,4})\.ffn_(gate|up|down|gate_up)_exps\.weight")
+_TABLE = "per_layer_token_embd.weight"
+
+
+def inventory(path: Path, *, hash_bundle: bool = False) -> dict:
+    report = {
+        "schema": "korgis-qwen4-gguf-inventory-v1",
+        "status": "blocked", "reason": "not_checked", "inventory": None,
+        "artifact_sha256": None, "artifact_identity_verified": False,
+        "inference_exercised": False, "device_memory_safety_claim": False,
+        "load_authorized": False, "resident_discount_applied": False,
+        "tensor_payload_read_for_hash": False,
+    }
+    try:
+        headers = bundle_headers(path, _KEYS)
+        meta = headers[0].metadata
+        if meta.get("general.architecture") != "qwen4exp":
+            raise InventoryError("unsupported_architecture")
+        experts, active, layers = (meta.get(k) for k in (
+            "qwen4exp.expert_count", "qwen4exp.expert_used_count", "qwen4exp.block_count"
+        ))
+        if not all(type(v) is int for v in (experts, active, layers)) or not (
+            1 <= active <= experts <= 4096 and 1 <= layers <= 512
+        ):
+            raise InventoryError("invalid_or_missing_moe_metadata")
+        tensors = [t for h in headers for t in h.tensors]
+        ple = [t for t in tensors if t.name == _TABLE]
+        if len(ple) != 1 or len(ple[0].dims) != 2:
+            raise InventoryError("missing_or_invalid_ple_table")
+        routed_by_layer: dict[int, int] = {}
+        for tensor in tensors:
+            match = _ROUTED.fullmatch(tensor.name)
+            if match:
+                layer = int(match[1])
+                if layer >= layers or len(tensor.dims) != 3 or tensor.dims[2] != experts:
+                    raise InventoryError("invalid_routed_expert_layout")
+                routed_by_layer[layer] = routed_by_layer.get(layer, 0) + tensor.nbytes
+        if not routed_by_layer:
+            raise InventoryError("missing_routed_expert_tensors")
+        total = sum(t.nbytes for t in tensors)
+        ple_bytes = ple[0].nbytes
+        routed = sum(routed_by_layer.values())
+        disk = sum(h.file_bytes for h in headers)
+        scenarios = []
+        for mode in ("off", "auto", "on"):
+            lazy = ple_bytes if mode == "on" or (mode == "auto" and ple_bytes > 4 * _GIB) else 0
+            scenarios.append({
+                "lazy_mode": mode, "candidate_lazy_payload_bytes": lazy,
+                "other_tensor_payload_bytes": total - lazy,
+                "source": "v1.1.1_metadata_arithmetic_not_ram",
+            })
+        # Use the canonical envelope; no inferred discount, no zero for unknown overhead.
+        envelope = resident_memory_envelope({"model_path": str(path),
+                                            "resource_model_weights_bytes": disk})
+        data = {
+            "architecture": "qwen4exp", "shard_count": len(headers),
+            "shard_disk_bytes": [h.file_bytes for h in headers],
+            "artifact_file_bytes": disk, "tensor_count": len(tensors),
+            "tensor_payload_bytes": total, "routed_expert_payload_bytes": routed,
+            "expert_count": experts, "active_expert_count": active,
+            "ple_table_payload_bytes": ple_bytes,
+            "other_non_ple_non_routed_payload_bytes": total - routed - ple_bytes,
+            "layers": [{"layer": i, "routed_payload_bytes": n} for i, n in sorted(routed_by_layer.items())],
+            "lazy_scenarios": scenarios,
+            "conservative_resident_envelope": envelope.as_dict(),
+            "kv_cache_bytes": None, "compute_buffer_bytes": None,
+            "page_cache_and_lazy_staging_bytes": None,
+            "projector_included": False,
+        }
+        if hash_bundle:
+            report["tensor_payload_read_for_hash"] = True
+            receipt = ArtifactVerificationReceipt.for_gguf_bundle("qwen4-pilot", path)
+            if receipt.size_bytes != disk:
+                raise InventoryError("artifact_changed_during_inventory")
+            report.update(artifact_sha256=receipt.sha256, artifact_identity_verified=True,
+                          digest_kind="gguf-numbered-shards-v1")
+        report.update(status="described", reason="metadata_only", inventory=data)
+    except ValueError as exc:
+        # Only known bounded codes are surfaced; unexpected errors may contain paths.
+        reason = str(exc)
+        report["reason"] = reason if re.fullmatch(r"[a-z0-9_]+", reason) else "inventory_invalid"
+    except OSError:
+        report["reason"] = "artifact_unavailable"
+    return report
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model-path", type=Path, required=True)
+    parser.add_argument("--hash-bundle", action="store_true",
+                        help="Explicitly read every shard to hash the manifest; no model load")
+    args = parser.parse_args(argv)
+    result = inventory(args.model_path, hash_bundle=args.hash_bundle)
+    print(json.dumps(result, sort_keys=True, indent=2))
+    return 0 if result["status"] == "described" else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

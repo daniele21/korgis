@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .artifact_identity import ArtifactVerificationReceipt, sha256_file
+from .gguf_artifacts import is_numbered_gguf
 from .model_sources import resolve_registry_model
 from .registry import load_registry
 
@@ -118,11 +119,12 @@ def verify_model_artifact(
         )
 
     logical_id = str(entry.get("model_id") or model)
-    receipt = ArtifactVerificationReceipt.for_file(
-        logical_id,
-        artifact,
-        sha256=sha256_file(artifact),
-    )
+    if is_numbered_gguf(artifact):
+        receipt = ArtifactVerificationReceipt.for_gguf_bundle(logical_id, artifact)
+    else:
+        receipt = ArtifactVerificationReceipt.for_file(
+            logical_id, artifact, sha256=sha256_file(artifact),
+        )
     (store or ArtifactVerificationStore()).save(receipt)
     return receipt
 
@@ -134,4 +136,6 @@ def public_verification_summary(receipt: ArtifactVerificationReceipt) -> dict[st
         "sha256": receipt.sha256,
         "size_bytes": receipt.size_bytes,
         "verification": "verified",
+        **({"digest_kind": "gguf-numbered-shards-v1", "shard_count": len(receipt.shards)}
+           if receipt.shards else {}),
     }

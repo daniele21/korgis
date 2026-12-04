@@ -337,6 +337,10 @@ def build_llama_server_command(
     v1_help_runner: Callable[[str], str] | None = None,
 ) -> list[str]:
     """Build the owned subprocess command from one compatibility decision."""
+    from .gguf_artifacts import gguf_shard_paths, is_numbered_gguf
+
+    if is_numbered_gguf(model_path):
+        gguf_shard_paths(model_path)
     cmd = [
         str(binary),
         "-m",
