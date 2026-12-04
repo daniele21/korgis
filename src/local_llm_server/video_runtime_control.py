@@ -1,6 +1,7 @@
 """Opt-in ownership of one dedicated local Apple Silicon video subprocess."""
 from __future__ import annotations
 
+import errno
 import os
 import platform
 import socket
@@ -66,6 +67,24 @@ class VideoRuntimeControl:
             "ownership_warning": self._receipt_warning,
         }
 
+    def check_port_available(self) -> None:
+        # Match ordinary TCP server restart semantics: closed connections can
+        # remain in TIME_WAIT after a completed cold trial. Never use
+        # SO_REUSEPORT, which could share a live listening port.
+        if self.port_open():
+            raise ValueError(f"Native port {self.port} has an active listener. Stop it before starting.")
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                sock.bind(("127.0.0.1", self.port))
+        except OSError as exc:
+            if exc.errno == errno.EADDRINUSE:
+                raise ValueError(
+                    f"Native port {self.port} is still reserved. Check for an existing "
+                    "listener or retry after the previous runtime has released the port."
+                ) from exc
+            raise
+
     @staticmethod
     def supported() -> bool:
         return platform.system() == "Darwin" and platform.machine() in ("arm64", "aarch64")
@@ -108,9 +127,7 @@ class VideoRuntimeControl:
         # Inventory is an explicit diagnostic via /memory-plan, never part of
         # runtime admission or process spawn. Large metadata reads must not
         # hold the runtime/store locks or delay Start anyway.
-        # Bind check also rejects a port reserved by a non-listening process.
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", self.port))
+        self.check_port_available()
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         fd = os.open(self.log_path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "wb") as stream:
