@@ -70,6 +70,13 @@ def test_qwen_inventory_and_full_accounting(tmp_path):
     data = report["inventory"]
     assert data["shard_count"] == 2
     assert data["ple_table_payload_bytes"] == 256 * 8 * 2
+    from local_llm_server.gguf_metadata import bundle_headers
+    table = bundle_headers(first)[0].tensors[0]
+    assert data["ple_row_layout"] == {
+        "source": "metadata_only_not_backend_qualification",
+        "shard_index": 0, "file_offset_bytes": table.file_offset,
+        "row_count": 8, "row_stride_bytes": 512, "ggml_type": 1, "dims": [256, 8],
+    }
     assert data["routed_expert_payload_bytes"] == 256 * 2 * 8 * 2
     assert data["artifact_file_bytes"] == first.stat().st_size + second.stat().st_size
     assert data["lazy_scenarios"][1]["candidate_lazy_payload_bytes"] == 0

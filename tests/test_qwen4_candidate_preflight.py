@@ -108,15 +108,14 @@ def test_preflight_reports_partial_floor_without_admission_credit(tmp_path, monk
     _candidate(tmp_path)
     first = tmp_path / "demo-00001-of-00002.gguf"
     second = tmp_path / "demo-00002-of-00002.gguf"
-    first.write_bytes(b"a" * 400)
-    second.write_bytes(b"b" * 600)
+    from test_qwen4_gguf_inventory import _part
+    _part(first, 0, ["per_layer_token_embd.weight", "blk.0.ffn_gate_exps.weight"], count=4)
+    _part(second, 1, ["blk.0.ffn_up_exps.weight", "blk.0.ffn_down_exps.weight"], count=4)
     monkeypatch.setattr("platform.system", lambda: "Darwin")
     monkeypatch.setattr("platform.machine", lambda: "arm64")
     monkeypatch.setenv("LOCAL_LLM_ARTIFACT_VERIFICATION_DIR", str(tmp_path / "receipts"))
     receipt = ArtifactVerificationReceipt.for_gguf_bundle("unsloth/Qwen4-35B-A3B-GGUF", first)
     ArtifactVerificationStore().save(receipt)
-    monkeypatch.setattr("local_llm_server.qwen4_candidate_preflight.inventory",
-                        lambda path: {"status": "described", "inventory": _inventory()})
     measured = ResourceValueSource.MEASURED
     observation = SystemResourceSnapshot(
         0.0, "darwin", ResourceValue(32 * 1024**3, measured, "bytes"),
@@ -127,6 +126,8 @@ def test_preflight_reports_partial_floor_without_admission_credit(tmp_path, monk
                         lambda: SimpleNamespace(snapshot=lambda: observation))
     monkeypatch.delenv("LOCAL_LLM_MEMORY_LIMIT_GIB", raising=False)
     monkeypatch.delenv("LOCAL_LLM_MEMORY_LIMIT_BYTES", raising=False)
+    monkeypatch.delenv("LOCAL_LLM_MEMORY_HEADROOM_BYTES", raising=False)
+    monkeypatch.delenv("LOCAL_LLM_MEMORY_HEADROOM_GIB", raising=False)
     monkeypatch.setenv("LOCAL_LLM_HOST_MEMORY_GUARD", "0" if guard_disabled else "1")
     report = preflight(first, tmp_path, expected_source=_SOURCE, cache_mib=1024)
     assert report["load_authorized"] is False
@@ -140,6 +141,6 @@ def test_preflight_reports_partial_floor_without_admission_credit(tmp_path, monk
     else:
         assert report["status"] == "described"
         preview = report["conservative_admission_preview"]
-        assert preview["estimate_bytes"] == 1000 + 1024**3
+        assert preview["estimate_bytes"] == receipt.size_bytes + 1024**3
         assert preview["envelope"]["complete"] is False
         assert preview["load_authorized"] is False
