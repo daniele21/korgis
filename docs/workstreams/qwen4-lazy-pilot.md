@@ -49,17 +49,7 @@ cleanup. Safe refusal is valid. MCB owns external evaluation.
 
 ## Native allocation estimate before real inference
 
-Official v1.1.1 `llama-fit-params --fit-print on` uses no_alloc model
-metadata and a diagnostic context (upstream common/fit.cpp). The same
-versioned installer now includes and hashes the tool. A read-only probe
-requires an all-shard receipt, normal derived pressure and verified
-tool digest. It does not apply returned fit settings or launch a server.
-The fixed all-layer estimate reports host and device model/context/compute
-MiB converted to bytes; these are not physical peak/unified memory.
-Do not discount the serving envelope from these numbers. First obtain a
-1024-context estimate, then 8192 (canonical MCB) only if the host remains
-safe. Real generation/reclamation and actual RAM calibration remain
-blocked pending target-Mac evidence and canonical admission.
+Official `llama-fit-params --fit-print on` uses no_alloc metadata/context. The installer hashes the tool; the probe requires verified shards, binary and normal pressure. Fixed all-layer estimates are not RAM peaks. Compare context 1024 then 8192 only with headroom; never discount serving admission.
 
 
 ## Operator evidence and next placement diagnostic
@@ -169,18 +159,21 @@ Point RSS 5.18 GiB, system swap 31.77 GiB (no immediate pre-load baseline).
 The operator disabled host guard for this exploratory run. This proves
 functional generation only. No cleanup, residency or safe admission proof.
 
-Focus on Qwen4. Upstream CPU override considers extra buffer types;
-mmap needs supported default buffers. `--no-repack` may avoid materialized
-copies. Verify actual host buffers and cache eligibility in native logs.
-First compare CPU mmap + lazy with repack off, then opt-in native
-cache 1024/2048 MiB with share 0 initially, tuning CPU share only if
-measured cache is active and resource headroom allows. The launcher
-now exposes these options on exact v1.1.1; default behavior and canonical
-admission unchanged. Do not repeat forced runs under unchanged swap
-or extrapolate an admission discount. Explicit SSD expert streaming
-remains a separate native backend task.
+CPU mmap requires ordinary CPU buffers (`--no-repack`). Compare cache 0/1024/2048 MiB with share 0; unchanged admission. Do not retry forced runs on unchanged swap.
 
 ## DwarfStar convergence
 
 [ds4 b3f5018](https://github.com/antirez/ds4/tree/b3f50180ec2c7324892be1f50bc83555ccb8d5e7): selected reads, bounded staging and overlap. Extend v1.1.1's existing shared cache banks; do not transplant the older fork's per-layer cache or global mmap disable. Preserve PLE lazy ranges, routing IDs/scales and reduction. Replace/reject large-batch host fallback and CPU-share before claiming a resident cap.
-Q4-5a: diagnostic ranges and POSIX reader tested. Q4-5b: native loader offsets/FDs, LRU banks and synchronized upload. Linux mmap smoke passed. Distinct patched server commit and binary SHA required. Strict: one device/sequence, no host fallback, bounded banks, cold routed ranges. `KORGIS_QWEN_ADAPTIVE_PREFILL=1` enables up to 32 tokens (default 8), limited by weakest bank before KV/graph allocation. File-only opt-in in the patched build (`KORGIS_QWEN_FILE_ONLY=1`) uses separate zero-sized expert buffers, skips payload loads, releases exclusive mapped page interiors and rejects original experts in graph ops. PLE/scales unchanged; no_alloc stays conservative. Opt-in `KORGIS_QWEN_IO_PIPELINE=1` coalesces contiguous selected IDs/slots, reads one planned chunk ahead while uploading another, caps total staging at 64 MiB and reports logical ranges/bytes/timings. Serial control retained. No page-cache bypass, discount or hardware proof. Hosted candidate only; Darwin probe pending. Real task requires reviewed-main. Next: equivalence, waves, pressure/cleanup.
+Q4-5a: diagnostic ranges and POSIX reader tested. Q4-5b: native loader offsets/FDs, LRU banks and synchronized upload. Linux/Metal server, mmap and CLI smoke PASS on #298 tree af6e4d6. Distinct patched server commit and binary SHA required. Strict: one device/sequence, no host fallback, bounded banks, cold routed ranges. `KORGIS_QWEN_ADAPTIVE_PREFILL=1` enables up to 32 tokens (default 8), limited by weakest bank before KV/graph allocation. File-only opt-in in the patched build (`KORGIS_QWEN_FILE_ONLY=1`) uses separate zero-sized expert buffers, skips payload loads, releases exclusive mapped page interiors and rejects original experts in graph ops. PLE/scales unchanged; no_alloc stays conservative. Opt-in `KORGIS_QWEN_IO_PIPELINE=1` coalesces contiguous selected IDs/slots, reads one planned chunk ahead while uploading another, caps total staging at 64 MiB and reports logical ranges/bytes/timings. Serial control retained. No page-cache bypass, discount or hardware proof. Hosted candidate only. Real task requires reviewed-main. Next: equivalence, waves, pressure/cleanup.
+
+## Candidate preflight
+
+Use the reviewed Metal artifact from #298 (run 47378688156, artifact 15864065716). Its build checkout `8c0a39a6ec5df9affd66f73556dd77a11a12a258` has the same tree as `30de8df`. The SHA below identifies the build checkout, not the preflight source.
+
+```bash
+uv run --frozen python -m local_llm_server.qwen4_candidate_preflight \
+  --model-path "$MODEL_PATH" --candidate-dir "$CANDIDATE_DIR" \
+  --expected-source "$CANDIDATE_SOURCE_SHA" --cache-mib 1024
+```
+
+Verified local shards only; repeat at 2048 MiB. No binary execution, load authorization or admission discount. Retain refusals. Compare official lazy/cache, candidate mapped pread, file-only, pipeline and adaptive prefill with matched workloads; separate cold/warm runs. Do not flush global caches. Real inference requires reviewed exact source and live admission.
