@@ -207,3 +207,18 @@ def test_model_digest_mismatch_blocks_pilot(tmp_path):
 def test_pilot_budget_requires_positive_integer_components(values):
     with pytest.raises(ValueError):
         PilotBudget(*values)
+
+
+def test_preflight_accepts_explicit_pinned_shallow_build_with_native_flags(tmp_path):
+    def runner(_binary, option):
+        if option == "--version":
+            return "version: 1 (1248fd8)"
+        return "--moe-stream-cache --moe-stream-io-threads --mmap --no-mmap --no-direct-io"
+
+    report = preflight(
+        _binary(tmp_path), run_option=runner, snapshot=_snapshot(),
+        system="Darwin", architecture="arm64",
+    )
+    assert report["status"] == "ready_for_bounded_pilot"
+    assert report["backend_compatibility_profile"] == "experimental-moe-stream-pilot"
+    assert report["load_authorized"] is False

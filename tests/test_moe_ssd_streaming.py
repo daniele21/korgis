@@ -10,6 +10,8 @@ from local_llm_server.llama_server_compat import (
     LlamaServerBuildIdentity,
     LlamaServerCompatibility,
     build_llama_server_command,
+    resolve_llama_server_binary,
+    validate_llama_server_binary,
 )
 from local_llm_server.memory_envelope import resident_memory_envelope
 from local_llm_server.runtime_identity import resolved_config_digest, resolved_config_payload
@@ -116,3 +118,86 @@ def test_experimental_budget_is_part_of_safe_runtime_identity():
     assert resolved_config_digest(default) != resolved_config_digest(streamed)
     assert resolved_config_payload(streamed)["llama_server_moe_stream_cache_gib"] == 4
     assert "model_path" not in resolved_config_payload(streamed)
+
+
+_PINNED_HELP = "--moe-stream-cache --moe-stream-io-threads --mmap --no-mmap --no-direct-io"
+
+
+def _pinned_command(cfg, *, help_text=_PINNED_HELP):
+    compatibility = validate_llama_server_binary(
+        "/bin/llama-server", allow_experimental_moe=True,
+        run_command=lambda _: "version: 1 (1248fd8)",
+    )
+    return build_llama_server_command(
+        binary="/bin/llama-server", model_path="/models/moe.gguf",
+        mmproj_path=None, host="127.0.0.1", port=8091,
+        cfg=cfg, compatibility=compatibility,
+        moe_stream_help_runner=lambda _: help_text,
+    )
+
+
+def test_pinned_experimental_shallow_build_has_distinct_profile():
+    compatibility = validate_llama_server_binary(
+        "/bin/llama-server", allow_experimental_moe=True,
+        run_command=lambda _: "version: 1 (1248fd8)",
+    )
+    assert compatibility.modern_runtime_options
+    assert compatibility.profile == "experimental-moe-stream-pilot"
+    assert not compatibility.exact_v1_release
+    with pytest.raises(RuntimeError, match="explicit selection"):
+        validate_llama_server_binary(
+            "/bin/llama-server", run_command=lambda _: "version: 12000 (1248fd8)",
+        )
+
+
+def test_pinned_experimental_cannot_be_auto_discovered(tmp_path, monkeypatch):
+    monkeypatch.delenv("LOCAL_LLM_SERVER_BIN", raising=False)
+    binary = tmp_path / "llama-server"
+    binary.write_text("test")
+    binary.chmod(0o755)
+    with pytest.raises(RuntimeError, match="No discovered"):
+        resolve_llama_server_binary(
+            {"llama_server_allow_unvalidated": True}, home=tmp_path,
+            which_resolver=lambda _: str(binary),
+            system_dirs=(), run_command=lambda _: "version: 12000 (1248fd8)",
+        )
+    selected, compatibility = resolve_llama_server_binary(
+        {"llama_server_bin": str(binary)}, run_command=lambda _: "version: 1 (1248fd8)",
+    )
+    assert selected == binary
+    assert compatibility.exact_moe_stream_pilot
+
+
+def test_pinned_fork_mmap_baseline_and_streaming_use_native_flags():
+    baseline = _pinned_command({"llama_server_load_mode": "mmap"})
+    assert "--mmap" in baseline
+    assert "--no-mmap" not in baseline
+    assert "--no-direct-io" in baseline
+    assert "--moe-stream-cache" not in baseline
+    streaming = _pinned_command({
+        "llama_server_moe_stream_cache_gib": 2,
+        "llama_server_moe_stream_io_threads": 2,
+    })
+    assert "--no-mmap" in streaming
+    assert "--mmap" not in streaming
+    assert "--no-direct-io" in streaming
+    assert "--load-mode" not in baseline + streaming
+    assert streaming[streaming.index("--moe-stream-cache") + 1] == "2G"
+
+
+def test_pinned_fork_cannot_use_unqualified_load_mode():
+    with pytest.raises(ValueError, match="supports auto"):
+        _pinned_command({"llama_server_load_mode": "mlock"})
+
+
+def test_pinned_fork_exact_flags_not_substring():
+    with pytest.raises(RuntimeError, match="does not advertise"):
+        _pinned_command({}, help_text="--no-mmap --no-direct-io --moe-stream-cache")
+    with pytest.raises(RuntimeError, match="does not advertise"):
+        _command({"llama_server_moe_stream_cache_gib": 2}, help_text="--moe-stream-cache-other")
+
+
+def test_pinned_fork_native_environment_cannot_silently_change_baseline(monkeypatch):
+    monkeypatch.setenv("LLAMA_ARG_MOE_STREAM_DIRECT", "1")
+    with pytest.raises(ValueError, match="native MoE/mlock"):
+        _pinned_command({})

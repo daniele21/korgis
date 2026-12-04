@@ -22,7 +22,10 @@ from .memory_envelope import resident_memory_envelope
 from .resource_manager import AdmissionDecision, ResourceManager
 from .resource_policy import ResourcePolicySettings
 from .runtime_admission import admission_metadata
-from .llama_server_compat import LLAMA_CPP_VALIDATED_MIN_BUILD, parse_llama_server_version
+from .llama_server_compat import (
+    advertises_cli_option,
+    validate_llama_server_binary,
+)
 from .resources import ResourceBudget, ResourcePressure, SystemResourceSnapshot, classify_memory_pressure
 from .resources_macos import MacOSResourceObserver
 
@@ -156,16 +159,25 @@ def preflight(
             report["binary_digest_matches"] = report["binary_sha256"] == expected_binary_sha256
             if not report["binary_digest_matches"]:
                 return blocked("binary_digest_mismatch")
-        version = parse_llama_server_version(run_option(binary, "--version"))
+        version_text = run_option(binary, "--version")
         options = run_option(binary, "--help")
     except (OSError, subprocess.SubprocessError, RuntimeError, ValueError):
         return blocked("binary_probe_failed")
 
-    if version is None or version.build < LLAMA_CPP_VALIDATED_MIN_BUILD:
+    try:
+        compatibility = validate_llama_server_binary(
+            binary, allow_experimental_moe=True, run_command=lambda _: version_text,
+        )
+    except (RuntimeError, ValueError):
+        return blocked("binary_identity_unattributable_or_unsupported")
+    version = compatibility.identity
+    if version is None or not compatibility.modern_runtime_options:
         return blocked("binary_identity_unattributable_or_unsupported")
     report["binary_build"] = version.build
     report["binary_commit"] = version.commit
-    report["flags"] = {name: name in options for name in _FLAGS}
+    report["backend_compatibility_profile"] = compatibility.profile
+    required_flags = (*_FLAGS, "--mmap", "--no-mmap", "--no-direct-io") if compatibility.exact_moe_stream_pilot else _FLAGS
+    report["flags"] = {name: advertises_cli_option(options, name) for name in required_flags}
     if not all(report["flags"].values()):
         return blocked("moe_stream_flags_unavailable")
 

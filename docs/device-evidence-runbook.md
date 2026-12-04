@@ -3,7 +3,7 @@
 Status: active procedure
 Owner: local-llm-server
 Read when: executing TH-E1, EV-3, HE-2, RES-2 or RRG-5 on the representative Mac
-Last reviewed: 2026-08-30
+Last reviewed: 2026-12-02
 
 This runbook turns hardware-dependent evidence into repeatable commands. Private model paths stay local. Validators emit bounded public-safe summaries and never promote repository maturity or automatic-eviction policy automatically.
 
@@ -30,36 +30,24 @@ Rules:
 
 ## Experimental MoE SSD streaming: read-only Mac preflight
 
-The optional experimental MoE expert-streaming launcher preview is integrated
-only in `dev`; upstream llama.cpp PR #25294 is not a stable release.
-Before any model is started on the representative Mac, execute the **read-only**
-preflight against an explicitly selected, reviewed and attributable experimental
-`llama-server` binary. This task never starts inference and cannot assert
-large-model fit or native reclamation.
+Use an explicitly selected, reviewed experimental binary. See the
+[MoE pilot](workstreams/moe-out-of-core-pilot.md) for pinned identities,
+matched mmap/cache experiments and runner restrictions.
 
 ```bash
 uv run --frozen python -m local_llm_server.moe_stream_preflight \
   --binary "/absolute/path/to/reviewed/experimental/llama-server" \
-  --output "$HOME/.local-llm-server/evidence/moe-stream-preflight.json"
+  --output "$EVIDENCE_DIR/moe-stream-preflight.json"
 ```
 
-Optionally supply `--model-path "/absolute/path/to/verified/model.gguf"`
-to compute SHA-256 and file size via sequential reads; private paths are
-never serialized into the report. A missing/unsupported binary, unsupported
-host, absent flags, failed memory observation or insufficient headroom causes
-a nonzero exit with a typed `blocked` reason. A `ready_for_bounded_pilot`
-result proves **only** an attributable selected binary, advertised flags and
-an observational host-memory preflight. It does not prove the model will fit,
-that the selected GGUF is a supported MoE architecture or that a cache budget
-is safe. No binary is downloaded or installed automatically. On macOS, do not
-assume Linux `O_DIRECT` flags are usable; pilot streaming without direct I/O.
-
-Self-hosted runner notes: `source-owned-mac-pilot.yml` currently requires
-Korgis `main` ancestry and a source manifest; the preview is in `dev`.
-`central-ci.yml` instead requires a trusted pinned SHA and
-`.github/ci/local-test.sh`, currently absent. Do not bypass these security
-requirements simply to collect evidence. See issue #255 for the bounded
-evidence campaign and the required integration path.
+For a budgeted diagnostic supply the exact binary/model SHA-256 values,
+model path and four positive budget components in the configuration
+reference. Refusal is typed and nonzero; readiness is observational,
+not permission to load or proof of memory fit. The report stays path-free.
+No direct I/O, automatic download, installation or memory discount.
+Use the same verified model and one managed runtime; stop on pressure,
+refusal or cleanup failure. Shared Mac execution requires a separately
+approved immutable task; hosted compile/CLI proof does not authorize it.
 
 ## llama.cpp v1.0.0 — release-only representative Mac evidence
 

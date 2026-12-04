@@ -136,6 +136,18 @@ Paths and executable locations are private deployment details and are intentiona
 
 ## Experimental MoE SSD expert streaming (llama-server only)
 
+The pinned source of the initial pilot is llama.cpp PR #25294 head
+`1248fd8fa8cfebaece5ea992e4d951c1e18bb9d5`. Korgis identifies that specific fork
+as `experimental-moe-stream-pilot`, including an attributable shallow build.
+It must be selected by an explicit binary path, never via auto-discovery.
+That source predates `--load-mode`: its baseline uses `--mmap` and its
+expert-streaming mode uses `--no-mmap`; both disable direct I/O.
+Other load modes (mlock/direct I/O) are not qualified on this fork.
+Native `LLAMA_ARG_MOE_STREAM*` and `LLAMA_ARG_MLOCK` overrides must be unset
+to avoid changing the experimental configuration behind Korgis' identity.
+Stable binaries keep the existing command profile. Source attribution and
+actual CLI flags are required; neither is hardware qualification.
+
 The preview requires a separately installed **experimental llama.cpp build** that
 advertises `--moe-stream-cache` in its `--help` output. Stable/modern
 `llama-server` version attribution alone is **not** sufficient evidence.
