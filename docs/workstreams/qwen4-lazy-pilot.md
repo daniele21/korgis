@@ -28,7 +28,9 @@ expert-streaming fork. No combined mode or memory discount is qualified.
 ## Acceptance and checkpoint
 
 PRODUCT_FEATURE / INTEGRATION candidate; selector owns validation profile.
-Backend and artifact branches start at dev `981d422`. Exact-head
+Backend [#298](https://github.com/daniele21/korgis/pull/298) and artifact
+[#299](https://github.com/daniele21/korgis/pull/299) branches start at dev
+`981d422`. Exact-head
 automated gates required; no release promotion. FULL currently blocked
 by expired diskcache exception #286. Upstream lazy auto threshold is
 strictly greater than 4 GiB; Korgis explicit v1.1.1 defaults to off,
@@ -37,5 +39,7 @@ MoE cache configurations. No change to prior version options.
 Use text-only mode; projector separate. Real Mac evidence requires
 reviewed exact binary and complete artifacts, host headroom, matched
 context, one runtime, pressure/swap/TTFT/decode and lifecycle cleanup.
-A safe refusal is valid. Do not equate metadata arithmetic or hosted
+Keep the Qwen4 entry opt-in until both branches converge. Do not reuse the
+older experimental backend or enable the projector. A safe refusal is valid.
+Do not equate metadata arithmetic or hosted
 CLI build with physical RAM availability. No pilot started yet.
