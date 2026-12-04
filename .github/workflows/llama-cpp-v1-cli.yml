@@ -12,6 +12,7 @@ on:
       - "scripts/native/qwen4_fit_buffers.cpp"
       - "scripts/native/qwen4_cache_pread.patch"
       - "scripts/native/qwen4_cache_bounds.patch"
+      - "scripts/native/qwen4_file_only.patch"
       - "scripts/native/expert_range_reader.h"
       - "scripts/apply_qwen4_cache_pread_candidate.sh"
       - "src/local_llm_server/qwen4_fit_probe.py"
