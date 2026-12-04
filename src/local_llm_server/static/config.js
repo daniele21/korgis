@@ -42,6 +42,7 @@
     if (typeof document === 'undefined') return;
 
     const stylesheets = [
+        ['data-local-llm-video-studio', '/static/video-studio.css'],
         ['data-local-llm-design-system', '/static/design-system.css'],
         ['data-local-llm-control-plane-shell', '/static/control-plane-shell.css'],
         ['data-local-llm-control-plane-models', '/static/control-plane-models.css'],
@@ -62,6 +63,7 @@
     });
 
     const scripts = [
+        ['localLlmVideoStudio', '/static/video-studio.js'],
         ['localLlmControlPlaneShell', '/static/control-plane-shell.js'],
         ['localLlmControlPlaneLive', '/static/control-plane-live.js'],
         ['localLlmControlPlaneModels', '/static/control-plane-models.js'],
