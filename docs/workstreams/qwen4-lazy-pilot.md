@@ -24,7 +24,7 @@ expert-streaming fork. No combined mode or memory discount is qualified.
 | Q4-3 | Text-only bounded target-Mac qualification | device evidence / managed lifecycle | Q4-1, Q4-2 | no | BLOCKED |
 | Q4-4 | Evidence-bound lazy resident envelope | memory_envelope / resource owner | Q4-3 | no | BLOCKED |
 | Q4-5a | Exact shard ranges and isolated bounded positional reader | GGUF metadata / native prototype / fixtures | Q4-2 | yes | ACTIVE |
-| Q4-5b | Port explicit I/O to v1.1.1 cache/graph, preserving PLE | native backend | Q4-5a | yes | BLOCKED |
+| Q4-5b | Port explicit I/O to v1.1.1 cache/graph, preserving PLE | native backend | Q4-5a | yes | ACTIVE |
 | Q4-5c | Qualify bounded cache, staging and managed admission | native backend / resource owner | Q4-5b, Q4-4 | no | BLOCKED |
 | Q4-5d | Overlap GPU/I/O, improve prefill and cache policy | native backend | Q4-5c | no | BLOCKED |
 
@@ -153,14 +153,9 @@ Do not compare earlier watchdog-attributed values with corrected samples.
 
 ## Small-model managed placement canary (deprioritized)
 
-The independent Ai2 OLMoE Q4_K_M candidate is registered as
-`olmoe-1b-7b-0924-instruct-q4km-pilot`. Use the verified local artifact
-with `python -m local_llm_server.moe_placement_canary --model-path LOCAL_FILE
---install-dir INSTALLATION_DIRECTORY --placement auto`. Default is preview;
-`--execute` requires canonical admission. Full weights plus 2 GiB allowances,
-16-token request, host/process checkpoints and managed cleanup; no continuous
-load-peak measurement. This cannot qualify Qwen4 or justify a discount.
-Do not retry on unchanged insufficient headroom.
+OLMoE canary remains in the independent MoE pilot; use `moe_placement_canary`
+with verified artifact and binary. Preview by default, execute requires
+canonical admission. Not Qwen4 qualification; no retry on unchanged headroom.
 
 ## Functional baseline and focused optimization
 
@@ -188,4 +183,4 @@ remains a separate native backend task.
 ## DwarfStar convergence
 
 [ds4 b3f5018](https://github.com/antirez/ds4/tree/b3f50180ec2c7324892be1f50bc83555ccb8d5e7): selected reads, bounded staging and overlap. Extend v1.1.1's existing shared cache banks; do not transplant the older fork's per-layer cache or global mmap disable. Preserve PLE lazy ranges, routing IDs/scales and reduction. Replace/reject large-batch host fallback and CPU-share before claiming a resident cap.
-Q4-5a adds diagnostic absolute shard offsets/strides and a POSIX pread primitive with synthetic CI tests (synthetic only, not linked to serving). Native loader offsets remain authoritative. No page-cache bypass, admission discount or safety claim. Next: port file ownership/cache fill, verify Metal decode/prefill, slot lifetimes, cache/staging budgets, read failure and cleanup. Measure logical bytes/token, hit/miss, I/O stall and pressure.
+Q4-5a: diagnostic offsets/strides and POSIX reader passed synthetic tests at 1153f0c. Q4-5b: pinned native patch uses loader offsets, retained FDs and one reusable slab (64 MiB ceiling), existing LRU/Metal banks and synchronized upload. Hosted core compile only; no install or serving identity. Large-batch mmap fallback persists. No page-cache bypass, discount or hardware proof. Next: bounded prefill and source-aware allocation, then equivalence, I/O counters, pressure and cleanup.

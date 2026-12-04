@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Apply the isolated Qwen cache-fill candidate to a clean, exact upstream tree.
+# Never install or publish a patched llama-server as an official release.
+set -euo pipefail
+if [[ $# != 1 ]]; then
+  echo "Usage: $0 PINNED_UPSTREAM_CHECKOUT" >&2
+  exit 2
+fi
+DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+SOURCE="$1"
+PIN=1579b02545274244eb159d204218d8dfab37baf0
+[[ "$(git -C "$SOURCE" rev-parse HEAD)" == "$PIN" ]]
+[[ -z "$(git -C "$SOURCE" status --porcelain --untracked-files=all)" ]]
+PATCH="$DIR/native/qwen4_cache_pread.patch"
+git -C "$SOURCE" apply --check "$PATCH"
+git -C "$SOURCE" apply "$PATCH"
+cp "$DIR/native/expert_range_reader.h" "$SOURCE/src/korgis-expert-range-reader.h"
+git -C "$SOURCE" diff --check
+echo "Experimental Qwen cache-fill candidate applied; not an official release."
