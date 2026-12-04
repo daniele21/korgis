@@ -18,7 +18,7 @@ export function renderPhaseReport(job){
   $('job-report').href=API+'/jobs/'+job.id+'/report';
   $('job-log').href=API+'/jobs/'+job.id+'/log';
   $('job-log').hidden=!phases;
-  const bars=$('phase-bars');bars.replaceChildren();
+  const bars=$('phase-bars');const signature=JSON.stringify([job?.id,report.status,report.phase_seconds,report.sample_count,report.native_buffer_releases,report.phase_resources]);if(bars.dataset.signature===signature)return;bars.dataset.signature=signature;bars.replaceChildren();
   if(!phases){bars.append(el('p',report.reason||'Native timings unavailable.','hint'));return;}
   for(const [key,name] of [['text_encoding','Text encoder'],['diffusion','Diffusion'],['audio_vae','Audio VAE'],['video_vae','Video VAE']]){
     if(typeof phases[key]!=='number')continue;
@@ -28,6 +28,7 @@ export function renderPhaseReport(job){
   }
   bars.append(el('p','Native total: '+seconds(phases.total)+' · samples: '+(report.sample_count??0),'hint'));
   if(report.phase_resources?.phases){const details=el('details');details.append(el('summary','Sampled memory by phase'));for(const [phase,x] of Object.entries(report.phase_resources.phases)){details.append(el('p',phase+' · RSS peak sample '+gib(x.max_sampled_native_rss_bytes)+' · available min '+gib(x.min_sampled_available_bytes)+' · '+x.sample_count+' samples','hint'));}details.append(el('p','System counters and process RSS, not physical GPU allocation. Phase boundaries are approximate.','hint'));bars.append(details);}
+  if(report.native_buffer_releases){const details=el('details');details.append(el('summary','Native weight-buffer release events'));for(const [phase,kinds] of Object.entries(report.native_buffer_releases)){for(const [kind,x] of Object.entries(kinds))details.append(el('p',phase+' · '+kind+' · '+x.events+' release events · '+x.reported_released_mib.toFixed(1)+' MiB cumulative','hint'));}details.append(el('p','Reported buffer releases can repeat; they are not net RAM reclaimed. Phase tags use the latest native marker.','hint'));bars.append(details);}else if(job?.startup_plan?.residency_trace)bars.append(el('p','No native release events observed in the attributed log.','hint'));
   bars.append(el('p','GPU mean (system): '+(report.sample_mean_gpu_utilization_pct==null?'Unavailable':report.sample_mean_gpu_utilization_pct.toFixed(1)+'%')+' · Swap in/out: '+gib(report.swapin_bytes_delta)+' / '+gib(report.swapout_bytes_delta),'hint'));
 }
 export function createLab({state,api,active,selected,refresh,selectJob}){

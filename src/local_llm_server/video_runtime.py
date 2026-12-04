@@ -44,6 +44,7 @@ def main() -> None:
     parser.add_argument("--prefetch", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--extended-flash-attention", action="store_true")
     parser.add_argument("--vae-direct-convolution", action="store_true")
+    parser.add_argument("--residency-trace", action="store_true")
     parser.add_argument("--port", type=int, default=8095)
     parser.add_argument("--model-dir", default=DEFAULT_ROOT)
     parser.add_argument("--sd-server-bin")
@@ -55,7 +56,7 @@ def main() -> None:
         snapshot = _observer_for_platform().snapshot()
         plan = plan_memory(snapshot, args.profile, args.budget_gib, args.prefetch, args.headroom_gib,
                            extended_flash_attention=args.extended_flash_attention,
-                           vae_direct_convolution=args.vae_direct_convolution)
+                           vae_direct_convolution=args.vae_direct_convolution, residency_trace=args.residency_trace)
         binary = resolve_sd_server_binary({"sd_server_bin": args.sd_server_bin})
         command = launch_command(binary, Path(args.model_dir).expanduser(), args.port, plan)
     except (ValueError, OSError) as exc:

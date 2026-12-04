@@ -107,3 +107,19 @@ def test_live_phases_are_incremental_and_never_guessed(tmp_path):
     with log.open("a") as stream:
         stream.write("decode_first_stage completed, taking 10s\n")
     assert update_live_phase(capture, log)["phase"] == "saving"
+
+
+def test_native_release_events_are_cumulative_not_net_reclamation():
+    report = parse_native_log(
+        "get_learned_condition completed, taking 1s\n"
+        "generate_video 512x288x33\n"
+        "model manager released compute params ( 32.50 MB, 4 tensors, 2 blocks) from MTL0 --- file:1\n"
+        "model manager released compute params ( 32.50 MB, 4 tensors, 2 blocks) from MTL0 --- file:1\n"
+        "model manager released params backend buffers ( 10.00 MB, 3 tensors, 1 blocks, RAM) from CPU --- file:1\n"
+        "generate_video completed in 10s\n"
+    )
+    assert report["native_buffer_releases"]["diffusion"]["compute"] == {
+        "events": 2, "reported_released_mib": 65.0, "tensors": 8, "blocks": 4,
+    }
+    assert report["native_buffer_releases"]["diffusion"]["parameter_storage"]["reported_released_mib"] == 10
+    assert parse_native_log("generate_video completed in 1s")["native_buffer_releases"] is None

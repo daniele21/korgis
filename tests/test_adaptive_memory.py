@@ -123,3 +123,12 @@ def test_forced_streaming_preserves_kernel_options():
     assert "diffusion=disk,te=disk,vae=cpu" in plan.arguments()
     assert "auto,vae=on" in plan.arguments()
     assert plan.public()["vae_direct_convolution"] is True
+
+
+def test_residency_trace_is_opt_in_and_does_not_change_placement():
+    base = plan_memory(snapshot(), "low-memory", 22, False)
+    traced = plan_memory(snapshot(), "low-memory", 22, False, residency_trace=True)
+    assert "--log-level" not in base.arguments()
+    assert traced.arguments() == base.arguments() + ["--log-level", "debug"]
+    assert traced.public()["residency_trace"] is True
+    assert traced.placement == base.placement

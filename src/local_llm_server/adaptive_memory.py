@@ -30,6 +30,7 @@ class MemoryPlan:
     force_low_memory: bool = False
     extended_flash_attention: bool = False
     vae_direct_convolution: bool = False
+    residency_trace: bool = False
 
     @property
     def placement(self) -> dict[str, str]:
@@ -51,6 +52,8 @@ class MemoryPlan:
         args += ["--flash-attn", "auto,diffusion=on" if self.extended_flash_attention else "off,diffusion=on"]
         if self.vae_direct_convolution:
             args += ["--conv-direct", "auto,vae=on"]
+        if self.residency_trace:
+            args += ["--log-level", "debug"]
         return args
 
     def public(self) -> dict:
@@ -65,6 +68,7 @@ class MemoryPlan:
             "force_low_memory": self.force_low_memory,
             "extended_flash_attention": self.extended_flash_attention,
             "vae_direct_convolution": self.vae_direct_convolution,
+            "residency_trace": self.residency_trace,
             "warnings": list(self.warnings), "scope": "startup_plan_not_effective_residency",
         }
 
@@ -79,6 +83,7 @@ def plan_memory(
     force_low_memory: bool = False,
     extended_flash_attention: bool = False,
     vae_direct_convolution: bool = False,
+    residency_trace: bool = False,
 ) -> MemoryPlan:
     if profile not in PROFILES:
         raise ValueError("Unknown memory profile.")
@@ -139,9 +144,11 @@ def plan_memory(
         warnings.append("Available memory is unobserved.")
     if extended_flash_attention:
         warnings.append("Native auto Flash Attention probing for other modules is experimental; actual kernels depend on Metal support.")
+    if residency_trace:
+        warnings.append("Native debug tracing can increase log volume and perturb timings; use only for diagnostics, not ordinary benchmark comparisons.")
     if vae_direct_convolution:
         warnings.append("Direct VAE convolution is experimental on Metal: compare output quality and speed; unsupported kernels may fail.")
     return MemoryPlan(profile, budget_gib, prefetch if prefetch is not None else profile != "low-memory",
                       headroom_gib, available_gib, total_gib, tuple(warnings),
                       compressed_physical, compressed_logical, swap, force_low_memory,
-                      extended_flash_attention, vae_direct_convolution)
+                      extended_flash_attention, vae_direct_convolution, residency_trace)

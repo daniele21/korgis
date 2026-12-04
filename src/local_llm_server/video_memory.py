@@ -27,7 +27,7 @@ def describe_video_memory(root: Path, plan: dict) -> dict:
         payload = artifact["tensor_payload_bytes"]
         # These components describe only the active serialized weights. Actual
         # cached weights, staging, converted weights and workspace are unknown.
-        envelope = MemoryEnvelope(scope="video_phase_metadata_lower_bound", components=(
+        envelope = MemoryEnvelope(scope="video_phase_serialized_weight_accounting", components=(
             MemoryComponent("serialized_active_weights", payload, "artifact_metadata"),
             MemoryComponent("retained_other_weights", None, "unobserved"),
             MemoryComponent("compute_workspace", None, "unobserved"),

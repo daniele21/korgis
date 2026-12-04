@@ -38,11 +38,16 @@ PHASES = {
 }
 LOAD = re.compile(r"loading tensors completed, taking ([\d.]+)s \(read: ([\d.]+)s")
 TIMING = re.compile(r"completed(?:, taking| in) ([\d.]+)s")
+RELEASE = re.compile(
+    r"model manager released (compute params|params backend buffers) "
+    r"\(\s*([\d.]+) MB, (\d+) tensors, (\d+) blocks(?:, (RAM|VRAM))?\) from ([^\r\n]+?)(?: ---|$)"
+)
 
 
 def parse_native_log(log: str) -> dict:
     phases: dict[str, float] = {}
     loading = {}
+    releases = {}
     phase = "text_encoding"
     generations = 0
     starts = 0
@@ -56,6 +61,18 @@ def parse_native_log(log: str) -> dict:
             phase = "audio_vae"
         elif "ltx_video_vae build" in line:
             phase = "video_vae"
+        released = RELEASE.search(line)
+        if released:
+            # Native source labels binary MiB as MB. These are cumulative
+            # released buffer sizes, not net physical RAM returned to macOS.
+            key = "compute" if released[1] == "compute params" else "parameter_storage"
+            bucket = releases.setdefault(phase, {}).setdefault(key, {
+                "events": 0, "reported_released_mib": 0.0, "tensors": 0, "blocks": 0,
+            })
+            bucket["events"] += 1
+            bucket["reported_released_mib"] += float(released[2])
+            bucket["tensors"] += int(released[3])
+            bucket["blocks"] += int(released[4])
         match = LOAD.search(line)
         if match:
             bucket = loading.setdefault(phase, {"operations": 0, "loading_seconds": 0.0, "read_seconds": 0.0})
@@ -71,11 +88,16 @@ def parse_native_log(log: str) -> dict:
     for bucket in loading.values():
         for key in ("loading_seconds", "read_seconds"):
             bucket[key] = round(bucket[key], 3)
+    for kinds in releases.values():
+        for bucket in kinds.values():
+            bucket["reported_released_mib"] = round(bucket["reported_released_mib"], 2)
     if generations > 1 or starts > 1:
         return {"status": "ambiguous", "reason": "Multiple generations in the log slice."}
     return {"status": "complete" if generations == 1 else "partial",
             "phase_seconds": phases, "tensor_loading": loading,
-            "timing_source": "native_log", "loading_scope": "cumulative_native_operations_not_physical_ssd_io"}
+            "timing_source": "native_log", "loading_scope": "cumulative_native_operations_not_physical_ssd_io",
+            "native_buffer_releases": releases or None,
+            "native_release_scope": "cumulative_log_events_by_last_phase_marker_not_net_reclaimed_ram"}
 
 
 def parse_gpu_utilization(raw: bytes) -> float | None:
