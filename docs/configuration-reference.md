@@ -535,3 +535,13 @@ The public runtime identity exposes backend/version, Q4_K_M quantization and the
 configuration digest. Its evidence grade remains partial because the current generic
 `verify-artifact` command is single-file; Korgis does not collapse three component hashes into
 a fictitious single-file digest.
+
+### Official llama.cpp v1.1.1 lazy tensor loading
+
+Use the existing pinned Metal installer with `--release v1.1.1` and
+select its versioned binary explicitly. `LOCAL_LLM_SERVER_LAZY_MODE`
+(on/auto/off) requires that exact release; unset maps to off on v1.1.1.
+On/auto requires `LOCAL_LLM_SERVER_LOAD_MODE=mmap`; never combine with
+experimental MoE streaming or host-cache options. This does not reduce
+resource accounting or enable Qwen4 automatically. See the Qwen4 pilot
+workstream for remaining multi-shard and physical-device gates.

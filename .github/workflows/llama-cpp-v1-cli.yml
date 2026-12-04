@@ -5,6 +5,8 @@ on:
     paths:
       - "src/local_llm_server/llama_server_compat.py"
       - "src/local_llm_server/llama_server_v1_options.py"
+      - "src/local_llm_server/llama_server_lazy_options.py"
+      - "tests/test_llama_server_v111.py"
       - ".github/workflows/llama-cpp-v1-cli.yml"
       - "scripts/install_llama_cpp_v1_macos.sh"
       - "tests/test_llama_cpp_v1_macos_installer.py"
@@ -125,3 +127,22 @@ jobs:
           "$BINARY" --version
           test -s "$RUNNER_TEMP/korgis-llama-v1/v1.0.0-2d8a325/build-identity.json"
           echo 'Hosted Metal compile and CLI smoke PASS; no GGUF model executed.'
+
+  hosted-macos-metal-v111:
+    name: Compile pinned v1.1.1 Metal and verify lazy CLI
+    runs-on: macos-15
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile exact official v1.1.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          bash scripts/install_llama_cpp_v1_macos.sh --release v1.1.1 --root "$RUNNER_TEMP/korgis-llama-v1"
+          BINARY="$RUNNER_TEMP/korgis-llama-v1/v1.1.1-1579b02/bin/llama-server"
+          "$BINARY" --version
+          test -s "$RUNNER_TEMP/korgis-llama-v1/v1.1.1-1579b02/build-identity.json"
+          echo "Native build/CLI only; no model executed."

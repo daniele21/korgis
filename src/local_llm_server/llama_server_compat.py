@@ -27,6 +27,7 @@ LLAMA_CPP_VALIDATED_RELEASE = "v0.3.0"
 LLAMA_CPP_VALIDATED_MIN_BUILD = 10621
 LLAMA_CPP_VALIDATED_RELEASE_COMMIT = "c1d0e7a004015f23bc0233470b747b596f29b264"
 LLAMA_CPP_V1_RELEASE_COMMIT = "2d8a32502909ca065c41c4cf5f2fb1c427c047fc"
+LLAMA_CPP_V111_RELEASE_COMMIT = "1579b02545274244eb159d204218d8dfab37baf0"
 
 _VERSION_PATTERNS = (
     re.compile(
@@ -78,6 +79,10 @@ class LlamaServerBuildIdentity:
         """Identify exact upstream source even in shallow-history builds."""
         return LLAMA_CPP_V1_RELEASE_COMMIT.startswith(self.commit)
 
+    @property
+    def matches_v111_release(self) -> bool:
+        return len(self.commit) >= 7 and LLAMA_CPP_V111_RELEASE_COMMIT.startswith(self.commit)
+
 
 @dataclass(frozen=True, slots=True)
 class LlamaServerCompatibility:
@@ -101,6 +106,7 @@ class LlamaServerCompatibility:
                 self.identity.build >= LLAMA_CPP_VALIDATED_MIN_BUILD
                 or self.identity.matches_validated_release
                 or self.identity.matches_v1_release
+                or self.identity.matches_v111_release
             )
         )
 
@@ -113,7 +119,13 @@ class LlamaServerCompatibility:
         return bool(self.supported and self.identity and self.identity.matches_v1_release)
 
     @property
+    def exact_v111_release(self) -> bool:
+        return bool(self.supported and self.identity and self.identity.matches_v111_release)
+
+    @property
     def profile(self) -> str:
+        if self.exact_v111_release:
+            return "attributed-v1.1.1"
         if self.exact_v1_release:
             return "attributed-v1.0.0"
         if self.exact_validated_release:
@@ -201,7 +213,7 @@ def validate_llama_server_binary(
 
     if (identity.build < minimum_build and not (
         minimum_build == LLAMA_CPP_VALIDATED_MIN_BUILD
-        and (identity.matches_validated_release or identity.matches_v1_release)
+        and (identity.matches_validated_release or identity.matches_v1_release or identity.matches_v111_release)
     )):
         if allow_unvalidated:
             return LlamaServerCompatibility(
@@ -351,6 +363,9 @@ def build_llama_server_command(
     if mmproj_path is not None:
         cmd.extend(["--mmproj", str(mmproj_path)])
 
+    if cfg.get("llama_server_lazy_mode") is not None and not compatibility.exact_v111_release:
+        raise ValueError("lazy tensor loading requires an attributable v1.1.1 llama-server")
+
     if not compatibility.modern_runtime_options:
         if cfg.get("llama_server_moe_stream_cache_gib") is not None:
             raise ValueError("MoE expert streaming requires an attributable modern llama-server")
@@ -400,6 +415,11 @@ def build_llama_server_command(
             + ", ".join(sorted(_ALLOWED_LOAD_MODES))
         )
     cmd.extend(["--load-mode", load_mode])
+    if compatibility.exact_v111_release:
+        from .llama_server_lazy_options import build_lazy_option_args
+
+        cmd.extend(build_lazy_option_args(cfg, binary=binary, load_mode=load_mode,
+                                          help_runner=v1_help_runner))
 
     stream_cache = cfg.get("llama_server_moe_stream_cache_gib")
     stream_threads = cfg.get("llama_server_moe_stream_io_threads")

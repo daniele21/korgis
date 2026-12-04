@@ -1,0 +1,41 @@
+# Qwen4 lazy tensor pilot
+
+Status: active
+Last reviewed: 2026-12-04
+Owner: GGUF artifact identity, llama-server adapter and resource admission
+Read when: qualifying Qwen4 text-only lazy loading or multi-shard artifacts
+
+## Outcome and boundaries
+
+Allow the operator to qualify their already-local Qwen4 35B A3B text GGUF
+without downloading it again, loading the projector, changing the default
+runtime or bypassing admission. Separate serialized bytes, candidate lazy
+tensors and actual RAM. Exact official v1.1.1 source
+`1579b02545274244eb159d204218d8dfab37baf0` supports qwen4exp and
+per-layer token embedding lazy reads. It is not the July experimental
+expert-streaming fork. No combined mode or memory discount is qualified.
+
+## Work graph
+
+| ID | Outcome | Owner | Depends on | Parallel | State |
+| --- | --- | --- | --- | --- | --- |
+| Q4-1 | Exact official release, Metal install and explicit lazy policy | llama-server adapter / installer / CI | pinned source | yes | ACTIVE |
+| Q4-2 | All-shard inventory, identity and conservative accounting | GGUF metadata / artifact owner | local artifact | yes | ACTIVE |
+| Q4-3 | Text-only bounded target-Mac qualification | device evidence / managed lifecycle | Q4-1, Q4-2 | no | BLOCKED |
+| Q4-4 | Evidence-bound lazy resident envelope | memory_envelope / resource owner | Q4-3 | no | BLOCKED |
+| Q4-5 | Combined native expert and embedding streaming | backend experiment | Q4-4 | no | BLOCKED |
+
+## Acceptance and checkpoint
+
+PRODUCT_FEATURE / INTEGRATION candidate; selector owns validation profile.
+Backend and artifact branches start at dev `981d422`. Exact-head
+automated gates required; no release promotion. FULL currently blocked
+by expired diskcache exception #286. Upstream lazy auto threshold is
+strictly greater than 4 GiB; Korgis explicit v1.1.1 defaults to off,
+requires mmap for on/auto and rejects native env override and mixed
+MoE cache configurations. No change to prior version options.
+Use text-only mode; projector separate. Real Mac evidence requires
+reviewed exact binary and complete artifacts, host headroom, matched
+context, one runtime, pressure/swap/TTFT/decode and lifecycle cleanup.
+A safe refusal is valid. Do not equate metadata arithmetic or hosted
+CLI build with physical RAM availability. No pilot started yet.
