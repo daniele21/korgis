@@ -1,4 +1,6 @@
 #include "expert_range_reader.h"
+#include "expert_read_pipeline.h"
+#include <chrono>
 #include <array>
 #include <cassert>
 #include <fcntl.h>
@@ -72,6 +74,65 @@ int main(int argc, char ** argv) {
         assert(r.status == (eof ? read_status::short_read : read_status::io_error));
         assert(r.bytes == 2 && calls == 2);
     }
+    std::array<unsigned char, 10> pair{};
+    pair.front() = pair.back() = 0xcc;
+    calls = 0;
+    auto counted = [&](int fd, void * dst, std::size_t size, off_t offset) -> ssize_t {
+        ++calls;
+        assert(size == 8 && offset == 4);
+        return ::pread(fd, dst, size, offset);
+    };
+    r = korgis::ssd::detail::read_experts_with(
+        fds, 2, 0, 4, 8, 4, 0, 2, pair.data()+1, 8, counted);
+    assert(r.status == read_status::ok && r.bytes == 8 && calls == 1);
+    assert(pair.front() == 0xcc && pair.back() == 0xcc);
+    for (int i = 1; i <= 8; ++i) assert(pair[i] == (i <= 4 ? 'a' : 'b'));
+    for (const auto count : {0ull, 3ull, std::numeric_limits<unsigned long long>::max()}) {
+        r = korgis::ssd::read_experts(fds, 2, 0, 4, 8, 4, 0, count, pair.data()+1, 8);
+        assert(r.status == read_status::invalid_range && r.bytes == 0);
+    }
+    assert(korgis::ssd::read_experts(fds, 2, 0, 4, 8, 4, 1, 2, pair.data()+1, 8).status
+        == read_status::invalid_range);
+    assert(korgis::ssd::read_experts(fds, 2, 0, 4, 8, 4, 0, 2, pair.data()+1, 7).status
+        == read_status::invalid_range);
+
+    struct fill { int expert; int slot; };
+    const std::vector<fill> fills{{0, 3}, {1, 4}, {3, 5}, {4, 8}, {5, 9}};
+    const auto merged = korgis::ssd::coalesce_fills(fills, 2);
+    assert(merged.size() == 3 && merged[0].count == 2 && merged[1].expert == 3 &&
+           merged[1].count == 1 && merged[2].slot == 8 && merged[2].count == 2);
+    assert(korgis::ssd::coalesce_fills(fills, 1).size() == fills.size());
+    korgis::ssd::read_pipeline pipe(4);
+    assert(pipe.slot_count() == 2 && pipe.staging_bytes() == 32);
+    const auto chunks = korgis::ssd::coalesce_fills(std::vector<fill>{{0, 0}, {1, 1}, {0, 3}}, 2);
+    std::promise<void> second_started;
+    auto started = second_started.get_future();
+    std::size_t uploads = 0;
+    const bool success = pipe.run(chunks,
+        [&](const auto & c, void * dst, std::size_t cap) {
+            if (c.slot == 3) second_started.set_value();
+            return korgis::ssd::read_experts(fds, 2, 0, 4, 8, 4, c.expert, c.count, dst, cap).status
+                == read_status::ok;
+        },
+        [&](const auto & c, const void * dst) {
+            if (uploads == 0) assert(started.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+            const auto * data = static_cast<const unsigned char *>(dst);
+            assert(data[0] == 'a' && c.slot == (uploads == 0 ? 0u : 3u));
+            if (c.count == 2) assert(data[4] == 'b');
+            ++uploads;
+        });
+    assert(success && uploads == 2);
+    uploads = 0;
+    assert(!pipe.run(chunks, [](const auto & c, void *, std::size_t) { return c.slot != 3; },
+        [&](const auto &, const void *) { ++uploads; }));
+    assert(uploads == 1);
+    try {
+        pipe.run(chunks, [](const auto &, void *, std::size_t) { return true; },
+            [](const auto &, const void *) { throw std::runtime_error("injected upload failure"); });
+        assert(false);
+    } catch (const std::runtime_error &) {}
+    assert(pipe.run(chunks, [](const auto &, void *, std::size_t) { return true; },
+        [](const auto &, const void *) {}));
     close(fds[0]);
     assert(read_expert(fds, 2, 0, 4, 8, 4, 0, out.data(), 4).status == read_status::io_error);
     close(fds[1]);
