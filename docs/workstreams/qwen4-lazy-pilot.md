@@ -61,3 +61,33 @@ Do not discount the serving envelope from these numbers. First obtain a
 1024-context estimate, then 8192 (canonical MCB) only if the host remains
 safe. Real generation/reclamation and actual RAM calibration remain
 blocked pending target-Mac evidence and canonical admission.
+
+
+## Operator evidence and next placement diagnostic
+
+Representative operator results for the same verified manifest and fit binary:
+32 GiB Apple Silicon; official v1.1.1; 1024 context: Metal weights 21657 MiB,
+Host weights 11320 MiB, context 88 MiB, compute 138 MiB; 8192 context:
+identical weights, context 263 MiB, compute 138 MiB. Both are no_alloc
+estimates only. Reclaimable pages before 8192 probe: 10.46 GiB; swap was
+unavailable. Current standalone canonical admission still refuses this
+model. No physical load evidence, and no inferred PLE resident discount.
+
+Use the same installed diagnostic with `--expert-placement cpu` to compare
+native `--cpu-moe` placement with default Metal placement at context 8192.
+This moves routed expert weights to CPU buffer types; it is not a bounded
+SSD cache and does not prove a smaller RAM working set. The diagnostic
+includes a canonical standalone admission preview using full bundle bytes
+plus native context/compute estimates, with other overhead unknown.
+A preview never authorizes inference, even if not rejected.
+
+Physical qualification must use managed admission and an isolated runtime,
+with the exact installed server binary and verified bundle, baseline host
+memory/swap, repeated bounded load/generate/unload, sampled backend RSS and
+physical footprint, process pageins/disk read counters, native rates and
+post-unload cleanup. Retain refusals as evidence. Stop at elevated pressure,
+unexpected swap growth, missing critical observations or lifecycle failure.
+The API now exports Darwin process physical footprint and cumulative disk
+and page-in counters scoped to the owning process. These are not exclusive
+Metal memory or physical SSD traffic; do not sum overlapping process scopes.
+Calibrate peak load and steady-state separately before changing admission.

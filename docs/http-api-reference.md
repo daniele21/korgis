@@ -276,3 +276,14 @@ of all shard contents, not a single-file hash. A stale or first-shard-only
 receipt/pin cannot establish identity. Older responses may omit these
 optional fields; consumers must not infer a split model's size from the
 first shard path.
+
+
+On macOS, resource observation additionally exposes optional
+`process_physical_footprint_bytes`, `process_pageins`,
+`process_disk_read_bytes` and `process_disk_write_bytes` per runtime
+process scope (Darwin proc_pid_rusage). Disk counters are cumulative OS
+process accounting, not necessarily physical SSD reads. Physical footprint
+is not RSS or a separate Metal pool. Multiple in-process runtimes share
+the server process; never sum their values. Unavailable counters remain
+null. Host swap uses the native xsw_usage counter where available, with
+the existing command parser as fallback.

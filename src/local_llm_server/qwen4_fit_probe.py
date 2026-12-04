@@ -19,6 +19,10 @@ from .artifact_identity import sha256_file
 from .artifact_verification import ArtifactVerificationStore
 from .llama_server_compat import LLAMA_CPP_V111_RELEASE_COMMIT, parse_llama_server_version
 from .resources import classify_memory_pressure
+from .memory_envelope import resident_memory_envelope
+from .resource_manager import ResourceManager
+from .resource_policy import ResourcePolicySettings
+from .runtime_admission import admission_metadata
 from .resources_macos import MacOSResourceObserver
 
 _MODEL_ID = "unsloth/Qwen4-35B-A3B-GGUF"
@@ -60,7 +64,7 @@ def _host(observer: Any) -> dict:
     }
 
 
-def probe(model_path: Path, install_dir: Path, *, ctx_size: int) -> dict:
+def probe(model_path: Path, install_dir: Path, *, ctx_size: int, expert_placement: str = "metal") -> dict:
     report = {
         "schema": "korgis-qwen4-native-fit-v1", "status": "blocked",
         "reason": "not_checked", "load_authorized": False, "inference_exercised": False,
@@ -69,12 +73,15 @@ def probe(model_path: Path, install_dir: Path, *, ctx_size: int) -> dict:
         "model_manifest_sha256": None, "artifact_size_bytes": None,
         "fit_binary_sha256": None, "backend_commit": LLAMA_CPP_V111_RELEASE_COMMIT,
         "host_before": None, "host_after": None, "device_estimates": None,
+        "expert_placement": expert_placement, "conservative_admission_preview": None,
     }
     try:
         if platform.system() != "Darwin" or platform.machine() != "arm64":
             raise ValueError("apple_silicon_required")
         if type(ctx_size) is not int or ctx_size not in (1024, 4096, 8192):
             raise ValueError("unsupported_probe_context")
+        if expert_placement not in ("metal", "cpu"):
+            raise ValueError("unsupported_expert_placement")
         if any(key.startswith("LLAMA_ARG_") for key in os.environ):
             raise ValueError("native_environment_override_present")
         receipt = ArtifactVerificationStore().valid_for_file(_MODEL_ID, model_path)
@@ -104,16 +111,20 @@ def probe(model_path: Path, install_dir: Path, *, ctx_size: int) -> dict:
             "--load-mode", "mmap", "--lazy-mode", "on", "--gpu-layers", "all",
             "--ctx-size", str(ctx_size), "--parallel", "1",
             "--batch-size", "128", "--ubatch-size", "128", "--flash-attn", "on",
+            *(["--cpu-moe"] if expert_placement == "cpu" else []),
         ], 90)
         report["host_after"] = _host(observer)
         if not receipt.matches_file(model_path):
             raise ValueError("bundle_changed_during_probe")
         if report["host_after"]["derived_pressure"] != "normal":
             raise ValueError("host_pressure_not_normal_after_probe")
+        rows = parse_fit_rows(result.stdout)
+        report["conservative_admission_preview"] = _admission_preview(model_path, rows, observer)
         report.update(status="estimated", reason="diagnostic_only",
-                      device_estimates=parse_fit_rows(result.stdout),
+                      device_estimates=rows,
                       effective_probe_settings={"gpu_layers": "all", "load_mode": "mmap",
                                                 "lazy_mode": "on", "parallel": 1,
+                                                "cpu_moe": expert_placement == "cpu",
                                                 "batch_size": 128, "ubatch_size": 128,
                                                 "flash_attn": True})
     except ValueError as exc:
@@ -124,14 +135,40 @@ def probe(model_path: Path, install_dir: Path, *, ctx_size: int) -> dict:
     return report
 
 
+def _admission_preview(model_path: Path, rows: list[dict[str, object]], observer: Any) -> dict:
+    # Native model estimates can include mapped lazy bytes, and must never
+    # reduce the existing all-shard estimate. This is a standalone preview,
+    # not a live reservation or a calibrated envelope.
+    context = sum(int(row["context_estimate_bytes"]) for row in rows)
+    compute = sum(int(row["compute_estimate_bytes"]) for row in rows)
+    envelope = resident_memory_envelope({
+        "model_path": str(model_path),
+        "resource_context_cache_bytes": context,
+        "resource_backend_overhead_bytes": compute,
+    })
+    estimate = envelope.accounted_bytes
+    manager = ResourceManager(ResourcePolicySettings.from_environment().budget,
+                              host_observer=observer)
+    decision = manager.preview_reservation(estimate) if estimate is not None else None
+    return {
+        "scope": "standalone_single_runtime_preview",
+        "envelope": envelope.as_dict(),
+        "native_compute_included_as_partial_overhead": True,
+        "load_authorized": False,
+        "resident_discount_applied": False,
+        **admission_metadata(decision, estimate_bytes=estimate),
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-path", required=True, type=Path)
     parser.add_argument("--install-dir", required=True, type=Path)
     parser.add_argument("--ctx-size", type=int, default=1024)
+    parser.add_argument("--expert-placement", choices=("metal", "cpu"), default="metal")
     args = parser.parse_args(argv)
     result = probe(args.model_path.expanduser(), args.install_dir.expanduser(),
-                   ctx_size=args.ctx_size)
+                   ctx_size=args.ctx_size, expert_placement=args.expert_placement)
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0 if result["status"] == "estimated" else 2
 

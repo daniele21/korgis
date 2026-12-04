@@ -18,6 +18,7 @@ from .resources import (
     StandardLibraryResourceObserver,
 )
 from .resources_macos import MacOSResourceObserver, read_process_rss as read_macos_process_rss
+from .resources_macos_native import read_native_process_counters, unavailable_process_counters
 
 
 def _value_payload(value: ResourceValue) -> dict[str, object]:
@@ -202,6 +203,7 @@ def resource_observation_payload(
             if pid is not None
             else ResourceValue.unavailable("seconds")
         )
+        counters = read_native_process_counters(pid) if pid is not None else unavailable_process_counters()
         runtimes.append(
             {
                 "runtime_key": runtime.key,
@@ -215,6 +217,7 @@ def resource_observation_payload(
                 "scope": scope,
                 "process_rss_bytes": _value_payload(rss),
                 "process_cpu_seconds": _value_payload(cpu),
+                **{name: _value_payload(value) for name, value in counters.items()},
             }
         )
 

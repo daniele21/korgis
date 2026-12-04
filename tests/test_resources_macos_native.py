@@ -1,0 +1,52 @@
+from __future__ import annotations
+
+import ctypes
+
+from local_llm_server.resources import ResourceValueSource
+from local_llm_server.resources_macos_native import (
+    _RusageInfoV2, _SwapUsage, _process_from_rusage, _swap_from_sysctl,
+    read_native_process_counters,
+)
+
+
+def test_native_swap_counter_uses_kernel_bytes_not_localized_text():
+    def read(name, data, length, new, newlen):
+        assert name == b"vm.swapusage"
+        assert new is None and newlen == 0
+        usage = ctypes.cast(data, ctypes.POINTER(_SwapUsage)).contents
+        usage.total = 10000
+        usage.used = 1234
+        return 0
+
+    value = _swap_from_sysctl(read)
+    assert value.value == 1234
+    assert value.source is ResourceValueSource.MEASURED
+
+
+def test_native_swap_rejects_bad_size_and_syscall_failure():
+    def invalid(_name, _data, length, _new, _newlen):
+        ctypes.cast(length, ctypes.POINTER(ctypes.c_size_t)).contents.value = 1
+        return 0
+
+    assert _swap_from_sysctl(invalid).value is None
+    assert _swap_from_sysctl(lambda *_: -1).value is None
+
+
+def test_process_counters_separate_footprint_and_disk_bytes():
+    def read(pid, flavor, data):
+        assert pid == 42 and flavor == 2
+        usage = ctypes.cast(data, ctypes.POINTER(_RusageInfoV2)).contents
+        usage.phys_footprint = 8000
+        usage.resident_size = 10000
+        usage.pageins = 3
+        usage.diskio_bytesread = 2048
+        return 0
+
+    values = _process_from_rusage(read, 42)
+    assert values["process_physical_footprint_bytes"].value == 8000
+    assert values["process_pageins"].value == 3
+    assert values["process_disk_read_bytes"].value == 2048
+    assert values["process_disk_write_bytes"].value == 0
+    assert "pid" not in repr(values)
+    assert all(v.value is None for v in _process_from_rusage(lambda *_: -1, 42).values())
+    assert all(v.value is None for v in read_native_process_counters(True).values())

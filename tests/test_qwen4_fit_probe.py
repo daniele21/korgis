@@ -30,3 +30,27 @@ def test_native_fit_requires_verified_receipt(monkeypatch, tmp_path):
     assert report["reason"] == "verified_qwen4_bundle_required"
     assert report["load_authorized"] is False
     assert report["inference_exercised"] is False
+
+
+def test_native_fit_preview_does_not_discount_shards(tmp_path, monkeypatch):
+    from local_llm_server.qwen4_fit_probe import _admission_preview
+    from local_llm_server.resources import ResourceValue, ResourceValueSource, SystemResourceSnapshot
+    from types import SimpleNamespace
+
+    monkeypatch.delenv("LOCAL_LLM_MEMORY_LIMIT_GIB", raising=False)
+    monkeypatch.delenv("LOCAL_LLM_MEMORY_LIMIT_BYTES", raising=False)
+    first = tmp_path / "demo-00001-of-00002.gguf"
+    second = tmp_path / "demo-00002-of-00002.gguf"
+    first.write_bytes(b"a" * 100)
+    second.write_bytes(b"b" * 200)
+    measured = ResourceValueSource.MEASURED
+    observation = SystemResourceSnapshot(0.0, "darwin",
+        ResourceValue(32 * 1024**3, measured, "bytes"),
+        ResourceValue(4 * 1024**3, measured, "bytes"))
+    rows = parse_fit_rows("MTL0 1 2 3\nHost 1 0 1\n")
+    result = _admission_preview(first, rows, SimpleNamespace(snapshot=lambda: observation))
+    assert result["estimate_bytes"] == 300 + 6 * 1024**2
+    assert result["decision"] == "reject"
+    assert result["load_authorized"] is False
+    assert result["resident_discount_applied"] is False
+    assert result["envelope"]["complete"] is False

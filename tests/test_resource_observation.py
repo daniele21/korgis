@@ -55,6 +55,10 @@ def test_resource_observation_is_source_backed_and_privacy_safe(monkeypatch):
         lambda _pid: ResourceValue(3.5, measured, "seconds"),
     )
 
+    monkeypatch.setattr(resource_observation, "read_native_process_counters", lambda _pid: {
+        "process_physical_footprint_bytes": ResourceValue(1_500, measured, "bytes"),
+        "process_disk_read_bytes": ResourceValue(32, measured, "bytes"),
+    })
     payload = resource_observation.resource_observation_payload(
         _Manager(),
         observer=_Observer(),
@@ -77,6 +81,8 @@ def test_resource_observation_is_source_backed_and_privacy_safe(monkeypatch):
     assert runtime["scope"] == "server_process"
     assert runtime["process_rss_bytes"]["value"] == 2_000
     assert runtime["process_cpu_seconds"]["value"] == 3.5
+    assert runtime["process_physical_footprint_bytes"]["value"] == 1500
+    assert runtime["process_disk_read_bytes"]["value"] == 32
     assert "pid" not in runtime
 
 
