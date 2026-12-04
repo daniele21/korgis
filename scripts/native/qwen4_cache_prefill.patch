@@ -16,7 +16,7 @@ diff --git a/src/llama-moe-cache.h b/src/llama-moe-cache.h
 diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
 --- a/src/llama-moe-cache.cpp
 +++ b/src/llama-moe-cache.cpp
-@@ -4,7 +4,8 @@
+@@ -4,8 +4,9 @@
  #include "llama-impl.h"
  #include "llama-memory.h"
  #include "llama-model.h"
@@ -24,9 +24,10 @@ diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
 +#include "korgis-expert-read-pipeline.h"
 +#include "korgis-expert-prefill-budget.h"
  #include <chrono>
+ #include <atomic>
  
  #include "ggml-cpp.h"
-@@ -1118,7 +1119,19 @@
+@@ -1127,7 +1128,19 @@
      pimpl(new impl(model, no_alloc, backends, bufts, size, cpu_share)) {
  }
  
