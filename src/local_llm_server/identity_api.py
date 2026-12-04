@@ -21,7 +21,7 @@ from .runtime_identity import (
     resolved_config_digest,
     resolved_config_payload,
 )
-from .runtime_identity_capture import _verified_artifact_evidence, resolve_backend_identity
+from .runtime_identity_capture import resolve_backend_identity, resolve_verified_artifact_identity
 
 LOCAL_LLM_IDENTITY_PROTOCOL_VERSION = "local-llm-identity-v1"
 
@@ -66,13 +66,18 @@ def _runtime_identity_payload(runtime: Any) -> dict[str, object]:
         )
 
     snapshot = attached_runtime_identity(runtime)
-    sha256, size_bytes = _verified_artifact_evidence(cfg, store=None)
+    artifact = resolve_verified_artifact_identity(runtime)
+    sha256 = artifact.sha256 if artifact is not None else None
+    size_bytes = artifact.size_bytes if artifact is not None else None
     split = is_numbered_gguf(str(cfg.get("model_path") or ""))
     receipt = verified_receipt_for_config(cfg) if split and sha256 is not None else None
     if sha256 is None:
         snapshot = None
     elif split and (receipt is None or receipt.sha256 != sha256):
         sha256, size_bytes, snapshot = None, None, None
+    elif snapshot is not None and snapshot.payload.get("artifact_key") != artifact.stable_key():
+        # A re-verified replacement cannot inherit the old resident identity.
+        sha256, size_bytes, snapshot, receipt = None, None, None, None
     revision = _optional_text(cfg.get("artifact_revision"))
     quantization = _optional_text(cfg.get("quantization"))
     total_memory_bytes = _positive_int_or_none(cfg.get("hardware_total_memory_bytes"))

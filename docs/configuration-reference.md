@@ -566,3 +566,13 @@ On/auto requires `LOCAL_LLM_SERVER_LOAD_MODE=mmap`; never combine with
 experimental MoE streaming or host-cache options. This does not reduce
 resource accounting or enable Qwen4 automatically. See the Qwen4 pilot
 workstream for remaining multi-shard and physical-device gates.
+
+
+The v1.1.1 installer also produces a pinned `llama-fit-params` diagnostic.
+After registering/verifying the local Qwen4 bundle (see pilot workstream),
+run `python -m local_llm_server.qwen4_fit_probe --model-path FIRST_SHARD
+--install-dir INSTALLATION_DIRECTORY --ctx-size 1024`. This reads a
+current verified receipt, checks the tool digest and host pressure, and
+reports the official no-alloc model/context/compute estimates per device.
+It does not load an inference server or authorize admission. Context 8192
+is a separate estimate for MCB. Existing installations are never overwritten.

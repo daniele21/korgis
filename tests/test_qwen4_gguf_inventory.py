@@ -160,3 +160,28 @@ def test_public_identity_reports_complete_bundle_and_rejects_stale_pin(tmp_path,
     assert public["artifact_digest"] is None
     assert "artifact_size_bytes" not in public
     assert public["verification"] == "available_unverified"
+
+
+def test_public_identity_does_not_attach_reverified_shards_to_old_runtime(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from local_llm_server.identity_api import _runtime_identity_payload
+    from local_llm_server.runtime_identity_capture import capture_verified_runtime_identity
+
+    first, second = _bundle(tmp_path)
+    monkeypatch.setenv("LOCAL_LLM_ARTIFACT_VERIFICATION_DIR", str(tmp_path / "receipts"))
+    store = ArtifactVerificationStore()
+    store.save(ArtifactVerificationReceipt.for_gguf_bundle("demo", first))
+    runtime = SimpleNamespace(
+        key="demo", model_id="demo", engine=SimpleNamespace(),
+        cfg={"model_id": "demo", "model_path": str(first), "backend": "fake",
+             "backend_version": "test"},
+    )
+    assert capture_verified_runtime_identity(runtime) is not None
+    assert _runtime_identity_payload(runtime)["runtime"]["evidence_grade"] == "verified"
+    with second.open("r+b") as stream:
+        stream.seek(-1, os.SEEK_END)
+        stream.write(b"\xff")
+    store.save(ArtifactVerificationReceipt.for_gguf_bundle("demo", first))
+    public = _runtime_identity_payload(runtime)
+    assert public["runtime"]["fingerprint"] is None
+    assert public["model"]["artifact_digest"] is None
