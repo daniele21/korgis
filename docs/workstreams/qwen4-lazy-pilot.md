@@ -121,3 +121,29 @@ Operator's current full bundle verification succeeded; both previously
 reported fit runs used the same manifest and exact fit binary. No
 representative generation evidence yet. A placement-only result can
 inform a backend strategy, but cannot calibrate a memory guarantee.
+
+
+## Operator CPU-placement observation and incomplete fit accounting
+
+Operator reports at context 8192, same verified artifact and tool:
+CPU placement at 0/1024/2048 MiB requested cache reports identical
+Metal model 2,559,574,016 bytes, Host model 14,151,581,696 bytes,
+KV/context 275,775,488 bytes, compute 193,986,560 bytes. Total reported
+16.001 GiB, not physical RAM. Host swap now measured 16,638,279,680
+bytes and unchanged across the observed endpoints. Available memory
+7.19–7.49 GiB; all canonical previews rejected. No inference.
+
+Pinned upstream `common/fit.cpp::common_get_device_memory_data_impl`
+drops buffer types that are neither host nor associated with model devices;
+`common_fit_measure` / `common_memory_breakdown_rows` instead include
+remaining buffer types. This is a confirmed limitation of the aggregate
+report, not proof which specific buffer explains the discrepancy. Both
+paths force no_alloc and load mode NONE. The separate Korgis
+`korgis-fit-buffers` tool uses the latter function, exact byte counts
+and explicit row kinds, without patching native serving. The installer
+builds and hashes it alongside the official tool. Use a fresh install
+root (never overwrite previous installation) and `--full-buffers`.
+Compare the serialized tensor payload with all reported buffers, and
+record cache budget differences; a remaining gap can include lazy or
+skipped tensors or allocation-layout differences, not a resident discount.
+A requested but unchanged cache is not proof of cache activation.

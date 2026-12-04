@@ -17,6 +17,7 @@ from typing import Any
 
 from .artifact_identity import sha256_file
 from .artifact_verification import ArtifactVerificationStore
+from .qwen4_gguf_inventory import inventory
 from .llama_server_compat import LLAMA_CPP_V111_RELEASE_COMMIT, parse_llama_server_version
 from .resources import classify_memory_pressure
 from .memory_envelope import resident_memory_envelope
@@ -46,6 +47,47 @@ def parse_fit_rows(stdout: str) -> list[dict[str, object]]:
     if "Host" not in seen or len(rows) < 2:
         raise ValueError("native_fit_device_rows_unavailable")
     return rows
+
+
+def parse_full_fit_rows(stdout: str) -> list[dict[str, object]]:
+    lines = stdout.splitlines()
+    if not lines or lines[0] != "korgis-fit-buffers-v1\tbytes" or not 3 <= len(lines) <= 65:
+        raise ValueError("unexpected_full_fit_output")
+    rows = []
+    seen = set()
+    for line in lines[1:]:
+        parts = line.split("\t")
+        if len(parts) != 5:
+            raise ValueError("unexpected_full_fit_output")
+        kind, name, *sizes = parts
+        if (kind not in ("device", "host", "buffer")
+                or not re.fullmatch(r"[A-Za-z0-9_. -]{1,64}", name)
+                or (kind, name) in seen
+                or any(not re.fullmatch(r"[0-9]{1,19}", size) or int(size) >= 2**63 for size in sizes)):
+            raise ValueError("unexpected_full_fit_output")
+        seen.add((kind, name))
+        rows.append({"kind": kind, "device": name, "model_estimate_bytes": int(sizes[0]),
+                     "context_estimate_bytes": int(sizes[1]), "compute_estimate_bytes": int(sizes[2])})
+    if sum(row["kind"] == "host" for row in rows) != 1 or not any(
+        row["kind"] == "device" for row in rows
+    ):
+        raise ValueError("full_fit_device_rows_unavailable")
+    return rows
+
+
+def estimate_coverage(rows: list[dict[str, object]], payload_bytes: int, *, full: bool) -> dict:
+    model = sum(int(row["model_estimate_bytes"]) for row in rows)
+    return {
+        "scope": "all_reported_buffer_types" if full else "device_and_host_only",
+        "native_effective_load_mode": "none_for_no_alloc",
+        "serialized_tensor_payload_bytes": payload_bytes,
+        "reported_model_buffer_bytes": model,
+        "payload_minus_reported_model_bytes": payload_bytes - model,
+        "unassigned_buffer_types_included": full,
+        "physical_residency_measured": False,
+        "cache_effectiveness_measured": False,
+        "admission_discount_allowed": False,
+    }
 
 
 def _run(args: list[str], timeout: int) -> subprocess.CompletedProcess:
@@ -79,7 +121,7 @@ def _placement_args(expert_placement: str, moe_cache_mib: int) -> list[str]:
 
 def probe(
     model_path: Path, install_dir: Path, *, ctx_size: int,
-    expert_placement: str = "metal", moe_cache_mib: int = 0,
+    expert_placement: str = "metal", moe_cache_mib: int = 0, full_buffers: bool = False,
 ) -> dict:
     report = {
         "schema": "korgis-qwen4-native-fit-v1", "status": "blocked",
@@ -92,6 +134,8 @@ def probe(
         "expert_placement": expert_placement, "conservative_admission_preview": None,
         "diagnostic_moe_cache_mib": moe_cache_mib,
         "cache_effectiveness_measured": False, "bounded_ssd_cache_claim": False,
+        "buffer_estimates": None, "estimate_coverage": None,
+        "full_buffer_diagnostic": full_buffers, "full_fit_source_sha256": None,
     }
     try:
         if platform.system() != "Darwin" or platform.machine() != "arm64":
@@ -108,9 +152,14 @@ def probe(
         metadata = json.loads((install_dir / "build-identity.json").read_text(encoding="utf-8"))
         if metadata.get("source_commit") != LLAMA_CPP_V111_RELEASE_COMMIT or metadata.get("backend") != "metal":
             raise ValueError("wrong_installer_source")
-        binary = install_dir / "bin" / "llama-fit-params"
+        if full_buffers:
+            source_digest = metadata.get("full_fit_source_sha256")
+            if not isinstance(source_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", source_digest):
+                raise ValueError("full_fit_diagnostic_not_installed")
+            report["full_fit_source_sha256"] = source_digest
+        binary = install_dir / "bin" / ("korgis-fit-buffers" if full_buffers else "llama-fit-params")
         digest = sha256_file(binary)
-        if digest != metadata.get("fit_binary_sha256"):
+        if digest != metadata.get("full_fit_binary_sha256" if full_buffers else "fit_binary_sha256"):
             raise ValueError("fit_binary_digest_mismatch")
         report["fit_binary_sha256"] = digest
         observer = MacOSResourceObserver()
@@ -135,12 +184,19 @@ def probe(
             raise ValueError("bundle_changed_during_probe")
         if report["host_after"]["derived_pressure"] != "normal":
             raise ValueError("host_pressure_not_normal_after_probe")
-        rows = parse_fit_rows(result.stdout)
+        rows = parse_full_fit_rows(result.stdout) if full_buffers else parse_fit_rows(result.stdout)
+        description = inventory(model_path)
+        if description["status"] != "described" or not receipt.matches_file(model_path):
+            raise ValueError("verified_inventory_unavailable")
+        report["estimate_coverage"] = estimate_coverage(
+            rows, description["inventory"]["tensor_payload_bytes"], full=full_buffers,
+        )
+        report["buffer_estimates"] = rows if full_buffers else None
         report["conservative_admission_preview"] = _admission_preview(
             model_path, rows, observer, moe_cache_mib=moe_cache_mib,
         )
         report.update(status="estimated", reason="diagnostic_only",
-                      device_estimates=rows,
+                      device_estimates=[row for row in rows if row.get("kind") != "buffer"],
                       effective_probe_settings={"gpu_layers": "all", "load_mode": "mmap",
                                                 "lazy_mode": "on", "parallel": 1,
                                                 "cpu_moe": expert_placement == "cpu",
@@ -192,12 +248,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--install-dir", required=True, type=Path)
     parser.add_argument("--ctx-size", type=int, default=1024)
     parser.add_argument("--expert-placement", choices=("metal", "cpu"), default="metal")
+    parser.add_argument("--full-buffers", action="store_true",
+                        help="Require the separate all-buffer diagnostic; never silently fall back")
     parser.add_argument("--moe-cache-mib", type=int, choices=(0, 1024, 2048), default=0,
                         help="Diagnostic only: native GPU cache for CPU-mapped experts")
     args = parser.parse_args(argv)
     result = probe(args.model_path.expanduser(), args.install_dir.expanduser(),
                    ctx_size=args.ctx_size, expert_placement=args.expert_placement,
-                   moe_cache_mib=args.moe_cache_mib)
+                   moe_cache_mib=args.moe_cache_mib, full_buffers=args.full_buffers)
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0 if result["status"] == "estimated" else 2
 

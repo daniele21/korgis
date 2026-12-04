@@ -7,6 +7,7 @@ SOURCE_COMMIT="2d8a32502909ca065c41c4cf5f2fb1c427c047fc"
 RELEASE="v1.0.0"
 SHORT_COMMIT="2d8a325"
 ROOT="$HOME/.local-llm/engines/llama-cpp"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 usage() {
   cat <<'EOF'
@@ -82,6 +83,17 @@ git -C "$SOURCE" checkout --quiet --detach FETCH_HEAD
 test "$(git -C "$SOURCE" rev-parse HEAD)" = "$SOURCE_COMMIT"
 git -C "$SOURCE" submodule update --init --recursive --depth 1
 
+# A separate diagnostic target, not a patch to llama-server or core inference.
+if [[ "$RELEASE" == v1.1.1 ]]; then
+  cp "$SCRIPT_DIR/native/qwen4_fit_buffers.cpp" "$SOURCE/tools/fit-params/korgis-fit-buffers.cpp"
+  cat >> "$SOURCE/tools/fit-params/CMakeLists.txt" <<'EOF'
+
+add_executable(korgis-fit-buffers korgis-fit-buffers.cpp)
+target_link_libraries(korgis-fit-buffers PRIVATE llama-common llama ${CMAKE_THREAD_LIBS_INIT})
+target_compile_features(korgis-fit-buffers PRIVATE cxx_std_17)
+EOF
+fi
+
 cmake -S "$SOURCE" -B "$BUILD" \
   -DCMAKE_BUILD_TYPE=Release \
   -DLLAMA_BUILD_TESTS=OFF \
@@ -93,7 +105,7 @@ cmake -S "$SOURCE" -B "$BUILD" \
   -DGGML_METAL=ON \
   -DGGML_METAL_EMBED_LIBRARY=ON
 TARGETS=(llama-server)
-if [[ "$RELEASE" == v1.1.1 ]]; then TARGETS+=(llama-fit-params); fi
+if [[ "$RELEASE" == v1.1.1 ]]; then TARGETS+=(llama-fit-params korgis-fit-buffers); fi
 cmake --build "$BUILD" --config Release --target "${TARGETS[@]}" --parallel 3
 
 # Move, do not merely copy: the original build-directory dylibs must be
@@ -136,8 +148,18 @@ if [[ "$RELEASE" == v1.1.1 ]]; then
     exit 1
   fi
   FIT_HASH="$(shasum -a 256 "$FIT" | awk '{print $1}')"
-  printf '{"upstream":"ggml-org/llama.cpp","tag":"%s","source_commit":"%s","binary_sha256":"%s","fit_binary_sha256":"%s","backend":"metal"}\n' \
-    "$RELEASE" "$SOURCE_COMMIT" "$HASH" "$FIT_HASH" > "$STAGE/build-identity.json"
+  FULL="$STAGE/bin/korgis-fit-buffers"
+  test -x "$FULL"
+  FULL_VERSION="$("$FULL" --version 2>&1)"
+  FULL_HELP="$("$FULL" --help 2>&1)"
+  if [[ "$FULL_VERSION" != *"$SHORT_COMMIT"* || "$FULL_HELP" != *--fit-print* ]]; then
+    echo "Error: full-buffer diagnostic lacks expected release/options." >&2
+    exit 1
+  fi
+  FULL_HASH="$(shasum -a 256 "$FULL" | awk '{print $1}')"
+  FULL_SOURCE_HASH="$(shasum -a 256 "$SCRIPT_DIR/native/qwen4_fit_buffers.cpp" | awk '{print $1}')"
+  printf '{"upstream":"ggml-org/llama.cpp","tag":"%s","source_commit":"%s","binary_sha256":"%s","fit_binary_sha256":"%s","full_fit_binary_sha256":"%s","full_fit_source_sha256":"%s","backend":"metal"}\n' \
+    "$RELEASE" "$SOURCE_COMMIT" "$HASH" "$FIT_HASH" "$FULL_HASH" "$FULL_SOURCE_HASH" > "$STAGE/build-identity.json"
 else
   printf '{"upstream":"ggml-org/llama.cpp","tag":"%s","source_commit":"%s","binary_sha256":"%s","backend":"metal"}\n' \
     "$RELEASE" "$SOURCE_COMMIT" "$HASH" > "$STAGE/build-identity.json"

@@ -9,6 +9,8 @@ on:
       - "tests/test_llama_server_v111.py"
       - ".github/workflows/llama-cpp-v1-cli.yml"
       - "scripts/install_llama_cpp_v1_macos.sh"
+      - "scripts/native/qwen4_fit_buffers.cpp"
+      - "src/local_llm_server/qwen4_fit_probe.py"
       - "tests/test_llama_cpp_v1_macos_installer.py"
       - "pyproject.toml"
       - "uv.lock"
@@ -148,4 +150,7 @@ jobs:
           FIT="$RUNNER_TEMP/korgis-llama-v1/v1.1.1-1579b02/bin/llama-fit-params"
           "$FIT" --version
           "$FIT" --help 2>&1 | grep -- --fit-print
+          FULL="$RUNNER_TEMP/korgis-llama-v1/v1.1.1-1579b02/bin/korgis-fit-buffers"
+          "$FULL" --version
+          "$FULL" --help 2>&1 | grep -- --fit-print
           echo "Native build/CLI only; no model executed."

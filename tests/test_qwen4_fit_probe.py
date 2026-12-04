@@ -81,3 +81,45 @@ def test_native_fit_rejects_unreviewed_cache_combinations(placement, cache):
 
     with pytest.raises(ValueError):
         _placement_args(placement, cache)
+
+
+def test_full_fit_preserves_unassigned_buffer_types_and_exact_bytes():
+    from local_llm_server.qwen4_fit_probe import estimate_coverage, parse_full_fit_rows
+
+    rows = parse_full_fit_rows(
+        "korgis-fit-buffers-v1\tbytes\n"
+        "device\tMTL0\t2559574016\t275775488\t159383552\n"
+        "host\tHost\t14151581696\t0\t34603008\n"
+        "buffer\tCPU_REPACK\t16700000000\t0\t0\n"
+    )
+    assert rows[-1]["kind"] == "buffer"
+    assert rows[-1]["model_estimate_bytes"] == 16700000000
+    coverage = estimate_coverage(rows, 35173580288, full=True)
+    assert coverage["reported_model_buffer_bytes"] == 33411155712
+    assert coverage["payload_minus_reported_model_bytes"] == 1762424576
+    assert coverage["native_effective_load_mode"] == "none_for_no_alloc"
+    assert coverage["admission_discount_allowed"] is False
+
+
+@pytest.mark.parametrize("output", [
+    "MTL0 1 2 3\nHost 1 2 3\n",
+    "korgis-fit-buffers-v1\tbytes\ndevice\tMTL0\t1\t2\t3\nbuffer\tCPU\t1\t2\t3\n",
+    "korgis-fit-buffers-v1\tbytes\ndevice\tMTL0\t1\t2\t3\nhost\tHost\t1\t2\t3\n"
+    "buffer\t/private/name\t1\t2\t3\n",
+])
+def test_full_fit_rejects_bad_rows(output):
+    from local_llm_server.qwen4_fit_probe import parse_full_fit_rows
+
+    with pytest.raises(ValueError):
+        parse_full_fit_rows(output)
+
+
+def test_operator_legacy_fit_gap_is_not_resident_discount():
+    from local_llm_server.qwen4_fit_probe import estimate_coverage
+
+    rows = parse_fit_rows("MTL0 2441 263 152\nHost 13496 0 33\n")
+    coverage = estimate_coverage(rows, 35173580288, full=False)
+    assert coverage["payload_minus_reported_model_bytes"] > 16 * 1024**3
+    assert coverage["unassigned_buffer_types_included"] is False
+    assert coverage["physical_residency_measured"] is False
+    assert coverage["admission_discount_allowed"] is False
