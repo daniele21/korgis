@@ -13,6 +13,7 @@ from .adaptive_memory import MemoryProfile, plan_memory
 from .resource_observation import _observer_for_platform
 from .stable_diffusion_cpp_compat import resolve_sd_server_binary
 from .video_runtime import DEFAULT_ROOT, launch_command
+from .video_memory import describe_video_memory
 
 
 class VideoRuntimeControl:
@@ -96,6 +97,8 @@ class VideoRuntimeControl:
         binary = resolve_sd_server_binary({})
         model_dir = Path(os.getenv("KORGIS_VIDEO_MODEL_DIR", DEFAULT_ROOT)).expanduser()
         command = launch_command(binary, model_dir, self.port, plan)
+        public_plan = plan.public()
+        public_plan["memory_diagnostics"] = describe_video_memory(model_dir, public_plan)
         # Bind check also rejects a port reserved by a non-listening process.
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", self.port))
@@ -105,7 +108,7 @@ class VideoRuntimeControl:
             self.process = subprocess.Popen(command, stdin=subprocess.DEVNULL,
                                             stdout=stream, stderr=subprocess.STDOUT,
                                             start_new_session=False)
-        self.plan = plan.public()
+        self.plan = public_plan
         self.started = time.monotonic()
         self.error = None
         return self.snapshot()

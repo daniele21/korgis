@@ -14,6 +14,7 @@ from pathlib import Path
 
 from .resource_observation import _observer_for_platform
 from .resources_macos import _parse_page_size, _parse_vm_stat_counters, read_process_rss
+from .video_memory import summarize_phase_samples
 
 MAX_LOG_BYTES = 16 * 1024 * 1024
 MAX_SAMPLES = 2048
@@ -143,11 +144,13 @@ def update_live_phase(capture: dict, log_path: Path) -> dict | None:
             info = os.fstat(stream.fileno())
             if ((info.st_dev, info.st_ino) != (capture["device"], capture["inode"])
                     or info.st_size < capture["live_offset"]):
+                capture["live_phase"] = None
                 return None
             stream.seek(capture["live_offset"])
             chunk = stream.read(LIVE_READ_BYTES)
             capture["live_offset"] = stream.tell()
     except OSError:
+        capture["live_phase"] = None
         return None
     joined = capture["live_fragment"] + chunk
     lines = joined.split(b"\n")
@@ -174,7 +177,7 @@ def sample_capture(capture: dict, pid: int | None) -> None:
         return
     try:
         snapshot = _observer_for_platform().snapshot()
-        sample = {"elapsed_seconds": round(elapsed, 2)}
+        sample = {"elapsed_seconds": round(elapsed, 2), "observed_phase": capture.get("live_phase")}
         for key in ("available_memory_bytes", "compressed_physical_bytes", "swap_used_bytes"):
             sample[key] = getattr(snapshot, key).value
         sample["native_rss_bytes"] = read_process_rss(pid).value if snapshot.platform == "darwin" and pid else None
@@ -212,6 +215,7 @@ def finish_capture(capture: dict, log_path: Path, folder: Path) -> dict:
     samples = capture["samples"]
     report["samples"] = samples
     report["sample_count"] = len(samples)
+    report["phase_resources"] = summarize_phase_samples(samples) if report["status"] in {"complete", "partial"} else None
     report["resource_scope"] = "sampled_host_memory_and_native_rss_not_gpu_or_physical_footprint"
     for key, op, name in (
         ("available_memory_bytes", min, "min_available_memory_bytes"),

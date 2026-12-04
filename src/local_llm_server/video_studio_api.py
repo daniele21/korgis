@@ -31,6 +31,8 @@ from pydantic import BaseModel, Field
 from .adaptive_memory import MemoryProfile, plan_memory
 from .resource_observation import _observer_for_platform
 from .video_runtime_control import VideoRuntimeControl
+from .video_runtime import DEFAULT_ROOT
+from .video_memory import describe_video_memory
 from .video_benchmark import BenchmarkLab, BenchmarkRequest
 from .video_performance import begin_capture, sample_capture, finish_capture, update_live_phase
 
@@ -252,6 +254,8 @@ def install_video_studio_api(application: FastAPI) -> FastAPI:
     def observe_job(job):
         capture = captures.get(job["id"])
         if capture is not None:
+            # Tag each sample with the most recently observed native marker.
+            update_live_phase(capture, control.log_path)
             process = control.process
             sample_capture(capture, process.pid if process is not None else None)
         updated = observe(store, engine(), job)
@@ -423,7 +427,10 @@ def install_video_studio_api(application: FastAPI) -> FastAPI:
                                vae_direct_convolution=vae_direct_convolution)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
-        return plan.public()
+        result = plan.public()
+        result["memory_diagnostics"] = describe_video_memory(
+            Path(os.getenv("KORGIS_VIDEO_MODEL_DIR", DEFAULT_ROOT)).expanduser(), result)
+        return result
 
     @application.get("/api/v1/video-studio/jobs", tags=["Video Studio"])
     def jobs():
