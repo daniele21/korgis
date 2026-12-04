@@ -1,0 +1,57 @@
+name: Python binding diskcache remediation pilot
+on:
+  pull_request:
+    paths:
+      - "scripts/native/apply_python_binding_no_diskcache.py"
+      - "tests/native/python_binding_no_diskcache_smoke.py"
+      - ".github/workflows/python-binding-no-diskcache-pilot.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: python-binding-no-diskcache-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  isolated-wheel:
+    name: Build and verify isolated binding (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: abetlen/llama-cpp-python
+          ref: 1652066e0af45f2313b339670ef9555e8a54e545
+          path: upstream
+          persist-credentials: false
+          submodules: recursive
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Build experimental wheel without vulnerable dependency
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/native/apply_python_binding_no_diskcache.py upstream
+          git -C upstream diff --stat
+          export CMAKE_BUILD_PARALLEL_LEVEL=3
+          export CMAKE_ARGS="-DGGML_NATIVE=OFF -DGGML_METAL=OFF"
+          if [[ "$(uname -s)" == Darwin ]]; then
+            test "$(uname -m)" = arm64
+            export CMAKE_ARGS="-DGGML_NATIVE=OFF -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON"
+          fi
+          python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/wheels" ./upstream
+          python -m venv "$RUNNER_TEMP/binding-smoke"
+          PY="$RUNNER_TEMP/binding-smoke/bin/python"
+          "$PY" -m pip install "$RUNNER_TEMP"/wheels/llama_cpp_python-0.3.36+korgis.nodiskcache1-*.whl
+          "$PY" -m pip check
+          "$PY" tests/native/python_binding_no_diskcache_smoke.py
