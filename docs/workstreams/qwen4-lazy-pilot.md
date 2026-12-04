@@ -23,7 +23,10 @@ expert-streaming fork. No combined mode or memory discount is qualified.
 | Q4-2 | All-shard inventory, identity and conservative accounting | GGUF metadata / artifact owner | local artifact | yes | DONE |
 | Q4-3 | Text-only bounded target-Mac qualification | device evidence / managed lifecycle | Q4-1, Q4-2 | no | BLOCKED |
 | Q4-4 | Evidence-bound lazy resident envelope | memory_envelope / resource owner | Q4-3 | no | BLOCKED |
-| Q4-5 | Combined native expert and embedding streaming | backend experiment | Q4-4 | no | BLOCKED |
+| Q4-5a | Exact shard ranges and isolated bounded positional reader | GGUF metadata / native prototype / fixtures | Q4-2 | yes | ACTIVE |
+| Q4-5b | Port explicit I/O to v1.1.1 cache/graph, preserving PLE | native backend | Q4-5a | yes | READY |
+| Q4-5c | Qualify bounded cache, staging and managed admission | native backend / resource owner | Q4-5b, Q4-4 | no | BLOCKED |
+| Q4-5d | Overlap GPU/I/O, improve prefill and cache policy | native backend | Q4-5c | no | BLOCKED |
 
 ## Acceptance and checkpoint
 
@@ -192,3 +195,7 @@ now exposes these options on exact v1.1.1; default behavior and canonical
 admission unchanged. Do not repeat forced runs under unchanged swap
 or extrapolate an admission discount. Explicit SSD expert streaming
 remains a separate native backend task.
+
+## DwarfStar convergence (2026-12-04)
+
+Reference: [DwarfStar pinned b3f5018](https://github.com/antirez/ds4/tree/b3f50180ec2c7324892be1f50bc83555ccb8d5e7), Qwen selected reads, bounded staging and overlap. Official v1.1.1 already groups compatible expert tensors into shared cache banks; extend that owner rather than transplanting the older fork's per-layer slots wholesale. PR #25294 disables mmap globally; v1.1.1 PLE requires lazy mmap ranges. Preserve PLE while migrating routed weights to explicit reads, original expert IDs/scales and ordered reduction. Existing v1 cache large-batch host fallback and CPU-share prevent a hard resident cap: replace or explicitly reject those paths before claiming bounded streaming. Q4-5a adds diagnostic shard-relative absolute file offsets, strides and complete detected-group layout checks plus an isolated POSIX pread primitive with synthetic concurrent-read, bounds and failure tests. It is not linked into llama-server, not page-cache bypass, and never authorizes load. Use native loader offsets in serving; diagnostic metadata is only an independent oracle. Next: port file ownership and cache fill to exact v1.1.1, then verify Metal prefill/decode, short-read cancellation, GPU slot lifetime, cache/staging budgets and cleanup. No forced runs under unchanged swap; no changes to admission or stable binaries. Compare matched Qwen4 runs with cache-off/no-repack first; measure logical bytes/token, hit/miss, I/O stall, TTFT, decode and system pressure.

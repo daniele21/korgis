@@ -37,6 +37,8 @@ def _part(path, index, entries, *, count=3, rows=8):
     offset = 0
     for name in entries:
         dims = (256, rows) if name == "per_layer_token_embd.weight" else (
+            (2, 256, 8) if "down_exps." in name else
+            (256, 4, 8) if "gate_up_exps." in name else
             (256, 2, 8) if "_exps." in name else (256, 2)
         )
         size = 2
@@ -185,3 +187,39 @@ def test_public_identity_does_not_attach_reverified_shards_to_old_runtime(tmp_pa
     public = _runtime_identity_payload(runtime)
     assert public["runtime"]["fingerprint"] is None
     assert public["model"]["artifact_digest"] is None
+
+@pytest.mark.parametrize("fused", [False, True])
+def test_streaming_ranges_across_shards(tmp_path, fused):
+    first = tmp_path / "private-00001-of-00002.gguf"
+    second = tmp_path / "private-00002-of-00002.gguf"
+    gates = ["blk.0.ffn_gate_up_exps.weight"] if fused else [
+        "blk.0.ffn_gate_exps.weight", "blk.0.ffn_up_exps.weight"]
+    count = 2 + len(gates)
+    _part(first, 0, ["per_layer_token_embd.weight", *gates], count=count)
+    _part(second, 1, ["blk.0.ffn_down_exps.weight"], count=count)
+    result = inventory(first)["inventory"]["streaming_layout"]
+    assert result["all_detected_routed_groups_complete"]
+    layer = result["layers"][0]
+    assert layer["layout"] == ("fused" if fused else "separate")
+    down = layer["ranges"]["down"]
+    assert down["shard_index"] == 1
+    assert down["file_offset_bytes"] + down["tensor_bytes"] == second.stat().st_size
+    assert down["expert_stride_bytes"] * 8 == down["tensor_bytes"]
+    assert layer["one_expert_payload_bytes"] == 3 * 256 * 2 * 2
+    gate = layer["ranges"]["gate_up" if fused else "gate"]
+    assert gate["shard_index"] == 0
+    assert gate["file_offset_bytes"] >= 4096
+    # In the synthetic fixture the last selected slab ends exactly at EOF.
+    with second.open("r+b") as stream:
+        stream.seek(down["file_offset_bytes"] + 7 * down["expert_stride_bytes"])
+        stream.write(b"sentinel")
+        assert os.pread(stream.fileno(), 8, down["file_offset_bytes"] +
+                        7 * down["expert_stride_bytes"]) == b"sentinel"
+
+
+def test_incomplete_stream_layout_is_not_qualified(tmp_path):
+    first, _ = _bundle(tmp_path)
+    report = inventory(first)
+    assert report["status"] == "described"
+    assert not report["inventory"]["streaming_layout"]["all_detected_routed_groups_complete"]
+    assert not report["load_authorized"]

@@ -103,6 +103,7 @@ class TensorMetadata:
     dims: tuple[int, ...]
     kind: int
     nbytes: int
+    file_offset: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,7 +160,7 @@ def parse_header(stream: BinaryIO, file_bytes: int, keys: set[str]) -> GgufHeade
         if offset % alignment or offset + nbytes > file_bytes:
             raise InventoryError("invalid_tensor_span")
         spans.append((offset, offset + nbytes))
-        tensors.append(TensorMetadata(name, dims, kind, nbytes))
+        tensors.append(TensorMetadata(name, dims, kind, nbytes, offset))
 
     data_start = (stream.tell() + alignment - 1) // alignment * alignment
     end = 0
@@ -168,7 +169,9 @@ def parse_header(stream: BinaryIO, file_bytes: int, keys: set[str]) -> GgufHeade
             raise InventoryError("overlapping_or_truncated_tensor_payload")
         end = stop
 
-    return GgufHeader(metadata, tuple(tensors), file_bytes)
+    absolute = tuple(TensorMetadata(t.name, t.dims, t.kind, t.nbytes,
+                                    data_start + t.file_offset) for t in tensors)
+    return GgufHeader(metadata, absolute, file_bytes)
 
 
 def file_header(path: Path, keys: set[str]) -> GgufHeader:
