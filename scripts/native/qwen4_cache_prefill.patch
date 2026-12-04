@@ -1,0 +1,141 @@
+diff --git a/src/llama-moe-cache.h b/src/llama-moe-cache.h
+--- a/src/llama-moe-cache.h
++++ b/src/llama-moe-cache.h
+@@ -69,7 +69,10 @@
+     // returns the number of experts copied, 0 if expert e is not in the cache
+     int64_t copy_experts(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst, int64_t e, int64_t last);
+ 
+-    std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const;
++    // Worst-case token capacity across all allocated expert groups.
++    uint32_t safe_prefill_capacity(uint32_t requested) const;
++
++    std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const;
+ 
+ private:
+     struct impl;
+diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -4,8 +4,9 @@
+ #include "llama-impl.h"
+ #include "llama-memory.h"
+ #include "llama-model.h"
+-#include "korgis-expert-read-pipeline.h"
++#include "korgis-expert-read-pipeline.h"
++#include "korgis-expert-prefill-budget.h"
+ #include <chrono>
+ #include <atomic>
+ 
+ #include "ggml-cpp.h"
+@@ -1127,7 +1128,19 @@
+     pimpl(new impl(model, no_alloc, backends, bufts, size, cpu_share)) {
+ }
+ 
+-llama_moe_cache::~llama_moe_cache() = default;
++llama_moe_cache::~llama_moe_cache() = default;
++
++uint32_t llama_moe_cache::safe_prefill_capacity(uint32_t requested) const {
++    if (pimpl->groups.empty()) return 0;
++    uint32_t capacity = std::min(requested, static_cast<uint32_t>(impl::max_batch));
++    for (const auto & g : pimpl->groups) {
++        if (g.n_slots <= 0 || g.ref.empty() || pimpl->n_expert_used <= 0) return 0;
++        capacity = korgis::ssd::safe_prefill_tokens(
++            static_cast<uint32_t>(g.n_slots), static_cast<uint32_t>(g.ref[0]->ne[2]),
++            static_cast<uint32_t>(pimpl->n_expert_used), capacity);
++    }
++    return capacity;
++}
+ 
+ ggml_tensor * llama_moe_cache::get_experts(const ggml_tensor * w) const {
+     return pimpl->get_experts(w);
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -322,16 +322,23 @@
+     if (model.has_file_only_experts() && params.moe_cache_size == 0) {
+         throw std::runtime_error("Qwen file-only model requires an explicit MoE cache");
+     }
+-    if (model.arch == LLM_ARCH_QWEN4EXP && params.moe_cache_size > 0) {
+-        // Initial strict-cache pilot: single sequence, bounded prefill microbatches.
+-        if (cparams.n_seq_max != 1 || params.ctx_type != LLAMA_CONTEXT_TYPE_DEFAULT) {
+-            throw std::runtime_error("Qwen cache pread candidate requires a single default context sequence");
+-        }
+-        if (cparams.n_ubatch > 8) {
+-            LLAMA_LOG_INFO("%s: Qwen cache pread caps ubatch at 8 (requested %u)\n", __func__, cparams.n_ubatch);
+-            cparams.n_ubatch = 8;
+-        }
+-    }
++    const bool strict_qwen_cache = model.arch == LLM_ARCH_QWEN4EXP && params.moe_cache_size > 0;
++    if (strict_qwen_cache) {
++        // One device and sequence keep allocation order and graph bounds predictable.
++        if (model.n_devices() != 1 || cparams.n_seq_max != 1 ||
++                params.ctx_type != LLAMA_CONTEXT_TYPE_DEFAULT) {
++            throw std::runtime_error("Qwen cache pread candidate requires one device and a single default context sequence");
++        }
++        const char * mode = std::getenv("KORGIS_QWEN_ADAPTIVE_PREFILL");
++        if (mode && strcmp(mode, "0") != 0 && strcmp(mode, "1") != 0) {
++            throw std::runtime_error("KORGIS_QWEN_ADAPTIVE_PREFILL must be 0 or 1");
++        }
++        const uint32_t ceiling = mode && strcmp(mode, "1") == 0 ? 32u : 8u;
++        if (cparams.n_ubatch > ceiling) {
++            LLAMA_LOG_INFO("%s: Qwen cache pread ceiling %u (requested %u)\n", __func__, ceiling, cparams.n_ubatch);
++            cparams.n_ubatch = ceiling;
++        }
++    }
+ 
+     cparams.n_outputs_max = params.n_outputs_max == 0 || llama_model_has_encoder(&model) ? cparams.n_batch : params.n_outputs_max;
+     cparams.n_outputs_max_per_seq = params.n_outputs_max_per_seq == 0 ?
+@@ -528,9 +535,10 @@
+         }
+     }
+ 
+-    // init the memory module
+-    if (!hparams.vocab_only) {
+-        llama_memory_params params_mem = {
++    // Strict-cache context sizes depend on allocated expert slots.
++    // Preserve the usual ordering for all other contexts.
++    auto init_memory = [&]() {
++        llama_memory_params params_mem = {
+             /*.type_k    =*/ params.type_k,
+             /*.type_v    =*/ params.type_v,
+             /*.swa_full  =*/ params.swa_full,
+@@ -539,10 +547,11 @@
+             /*.no_alloc  =*/ model.no_alloc(),
+         };
+ 
+-        memory.reset(model.create_memory(params_mem, cparams));
+-    }
+-
+-    // init backends
++        memory.reset(model.create_memory(params_mem, cparams));
++    };
++    if (!hparams.vocab_only && !strict_qwen_cache) init_memory();
++
++    // init backends
+     if (!hparams.vocab_only) {
+         LLAMA_LOG_DEBUG("%s: enumerating backends\n", __func__);
+ 
+@@ -607,10 +616,19 @@
+         }
+ 
+         if (cparams.moe_cache_size > 0) {
+-            moe_cache = std::make_unique<llama_moe_cache>(model, model.no_alloc(), backend_ptrs, backend_buft, cparams.moe_cache_size, cparams.moe_cache_cpu_share);
+-        }
+-
+-        sched_reserve();
++            moe_cache = std::make_unique<llama_moe_cache>(model, model.no_alloc(), backend_ptrs, backend_buft, cparams.moe_cache_size, cparams.moe_cache_cpu_share);
++        }
++        if (strict_qwen_cache) {
++            const uint32_t safe = moe_cache->safe_prefill_capacity(cparams.n_ubatch);
++            if (!safe) throw std::runtime_error("Qwen cache cannot cover even one token");
++            LLAMA_LOG_INFO("%s: Qwen cache effective ubatch = %u (capacity-limited from %u)\n",
++                    __func__, safe, cparams.n_ubatch);
++            cparams.n_ubatch = safe;
++            // Allocate KV/recurrent state and reserve graphs for the SAME bound.
++            init_memory();
++        }
++
++        sched_reserve();
+ 
+         if (!cparams.flash_attn) {
+             if (ggml_is_quantized(params.type_v)) {

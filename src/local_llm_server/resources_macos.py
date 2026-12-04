@@ -14,6 +14,7 @@ import time
 from collections.abc import Callable
 
 from .resources import ResourceValue, ResourceValueSource, SystemResourceSnapshot
+from .resources_macos_native import read_native_swap_used
 
 CommandRunner = Callable[[tuple[str, ...]], str]
 
@@ -27,12 +28,17 @@ class MacOSResourceObserver:
     ) -> None:
         self._run_command = run_command or _default_run_command
         self._clock = clock
+        # Injected text command runners remain deterministic; production prefers
+        # the kernel counter and falls back to the existing text adapter.
+        self._use_native_swap = run_command is None
 
     def snapshot(self) -> SystemResourceSnapshot:
         total = _read_total_memory(self._run_command)
         available = _read_available_memory(self._run_command)
         rss = read_process_rss(os.getpid(), run_command=self._run_command)
-        swap_used = _read_swap_used(self._run_command)
+        swap_used = read_native_swap_used() if self._use_native_swap else ResourceValue.unavailable("bytes")
+        if not swap_used.available:
+            swap_used = _read_swap_used(self._run_command)
         return SystemResourceSnapshot(
             captured_at_monotonic=self._clock(),
             platform="darwin",
