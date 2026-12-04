@@ -41,6 +41,48 @@ int main(int argc, char ** argv) {
         }
     }
 
+    // Exhaustive coverage, capacity, original route order and slot remap:
+    // all possible four-expert, four-route selections at five capacities.
+    for (uint32_t encoded = 0; encoded < 256; ++encoded) {
+        std::vector<int32_t> ids(4);
+        for (std::size_t i = 0; i < ids.size(); ++i) ids[i] = (encoded >> (2*i)) & 3;
+        for (uint32_t slots = 1; slots <= 5; ++slots) {
+            const auto waves = korgis::ssd::plan_expert_waves(ids, 4, slots);
+            std::array<int, 4> selected{}, seen{};
+            std::vector<int> covered(ids.size(), 0);
+            for (auto id : ids) selected[id] = 1;
+            for (const auto & wave : waves) {
+                assert(!wave.experts.empty() && wave.experts.size() <= slots);
+                assert(std::is_sorted(wave.experts.begin(), wave.experts.end()));
+                for (auto expert : wave.experts) ++seen[expert];
+                const auto mask = korgis::ssd::wave_route_ids(wave, ids.size());
+                for (std::size_t i = 0; i < mask.size(); ++i) {
+                    if (mask[i] == -1) continue;
+                    assert(wave.experts[mask[i]] == ids[i]);
+                    ++covered[i];
+                }
+            }
+            assert(seen == selected);
+            for (auto n : covered) assert(n == 1);
+            const auto distinct = std::count(selected.begin(), selected.end(), 1);
+            assert(waves.size() == (static_cast<std::size_t>(distinct)+slots-1)/slots);
+        }
+    }
+    for (const auto & invalid : std::vector<std::vector<int32_t>>{{}, {-1}, {4}}) {
+        try {
+            korgis::ssd::plan_expert_waves(invalid, 4, 2);
+            assert(false);
+        } catch (const std::invalid_argument &) {}
+    }
+    try {
+        korgis::ssd::plan_expert_waves({0}, 4, 0);
+        assert(false);
+    } catch (const std::invalid_argument &) {}
+    try {
+        korgis::ssd::wave_route_ids({{0}, {{0, 0}, {0, 0}}}, 1);
+        assert(false);
+    } catch (const std::invalid_argument &) {}
+
     const int fds[] = {open(argv[1], O_RDONLY), open(argv[2], O_RDONLY)};
     assert(fds[0] >= 0 && fds[1] >= 0);
     // Two shards, two 4-byte expert slabs after a 4-byte header.
