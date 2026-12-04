@@ -33,7 +33,7 @@ def _hex(value: object, size: int) -> bool:
     return isinstance(value, str) and re.fullmatch(r"[a-f0-9]{%d}" % size, value) is not None
 
 
-def candidate_identity(directory: Path, expected_source: str) -> dict:
+def candidate_identity(directory: Path, expected_source: str, *, expected_tree: str | None = None) -> dict:
     """Check exact expected build provenance and executable bytes, without running it."""
     if not _hex(expected_source, 40):
         raise ValueError("expected_source_commit_required")
@@ -64,11 +64,22 @@ def candidate_identity(directory: Path, expected_source: str) -> dict:
     binary = directory / "bin" / "llama-server-qwen4-experimental"
     if binary.is_symlink() or not binary.is_file() or sha256_file(binary) != data["binary_sha256"]:
         raise ValueError("candidate_binary_digest_mismatch")
+    if expected_tree is not None and (not _hex(expected_tree, 40) or data["korgis_checkout_tree"] != expected_tree):
+        raise ValueError("candidate_tree_mismatch")
+    smoke_digest = data.get("device_smoke_sha256")
+    if smoke_digest is not None:
+        smoke = directory / "bin" / "korgis-qwen4-device-smoke"
+        if (not _hex(smoke_digest, 64) or smoke.is_symlink() or not smoke.is_file()
+                or sha256_file(smoke) != smoke_digest):
+            raise ValueError("candidate_smoke_digest_mismatch")
     # Whitelist public fields. Never copy arbitrary receipt keys or paths.
-    return {key: data[key] for key in (
+    result = {key: data[key] for key in (
         "upstream_commit", "patched_source_commit", "patched_source_tree",
         "korgis_checkout_commit", "korgis_checkout_tree", "binary_sha256", "backend",
     )}
+    if smoke_digest is not None:
+        result["device_smoke_sha256"] = smoke_digest
+    return result
 
 
 def working_set_description(data: dict, cache_mib: int) -> dict:
@@ -107,8 +118,8 @@ def working_set_description(data: dict, cache_mib: int) -> dict:
     }
 
 
-def preflight(model_path: Path, candidate_dir: Path, *, expected_source: str,
-              cache_mib: int) -> dict:
+def preflight(model_path: Path | None, candidate_dir: Path, *, expected_source: str,
+              cache_mib: int, expected_tree: str | None = None) -> dict:
     report: dict[str, Any] = {
         "schema": "korgis-qwen4-candidate-preflight-v1", "status": "blocked",
         "reason": "not_checked", "load_authorized": False, "inference_exercised": False,
@@ -119,8 +130,14 @@ def preflight(model_path: Path, candidate_dir: Path, *, expected_source: str,
     try:
         if platform.system() != "Darwin" or platform.machine() != "arm64":
             raise ValueError("apple_silicon_required")
-        report["identity"] = candidate_identity(candidate_dir, expected_source)
-        receipt = ArtifactVerificationStore().valid_for_file(_MODEL_ID, model_path)
+        report["identity"] = candidate_identity(candidate_dir, expected_source, expected_tree=expected_tree)
+        store = ArtifactVerificationStore()
+        if model_path is None:
+            existing = store.load(_MODEL_ID)
+            if existing is None:
+                raise ValueError("verified_qwen4_bundle_required")
+            model_path = Path(existing.artifact_path)
+        receipt = store.valid_for_file(_MODEL_ID, model_path)
         if receipt is None or len(receipt.shards) != 2:
             raise ValueError("verified_qwen4_bundle_required")
         report["model_manifest_sha256"] = receipt.sha256
@@ -163,13 +180,15 @@ def preflight(model_path: Path, candidate_dir: Path, *, expected_source: str,
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model-path", type=Path, required=True)
+    parser.add_argument("--model-path", type=Path, help="Override the locally verified bundle path")
     parser.add_argument("--candidate-dir", type=Path, required=True)
     parser.add_argument("--expected-source", required=True, help="Exact Korgis candidate build checkout SHA")
+    parser.add_argument("--expected-tree", help="Exact independently verified Korgis build tree SHA")
     parser.add_argument("--cache-mib", type=int, choices=(1024, 2048), default=1024)
     args = parser.parse_args(argv)
-    result = preflight(args.model_path.expanduser(), args.candidate_dir.expanduser(),
-                       expected_source=args.expected_source, cache_mib=args.cache_mib)
+    result = preflight(args.model_path.expanduser() if args.model_path else None,
+                       args.candidate_dir.expanduser(), expected_source=args.expected_source,
+                       expected_tree=args.expected_tree, cache_mib=args.cache_mib)
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0 if result["status"] == "described" else 2
 

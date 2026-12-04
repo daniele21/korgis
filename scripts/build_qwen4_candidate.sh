@@ -78,6 +78,7 @@ cmake --build "$SCRATCH/build" --config Release --target korgis-file-only-smoke 
 mkdir "$STAGE/bin"
 # The experimental executable has a distinct name outside official discovery.
 mv "$SCRATCH/build/bin/llama-server" "$STAGE/bin/llama-server-qwen4-experimental"
+mv "$SCRATCH/build/bin/korgis-file-only-smoke" "$STAGE/bin/korgis-qwen4-device-smoke"
 rm -rf "$SCRATCH/build/bin"
 python3 "$DIR/native/record_qwen4_candidate.py" "$STAGE" "$BACKEND" "$PIN" "$PATCHED" "$PATCHED_TREE" "$KORGIS_SHA" "$KORGIS_TREE"
 [[ ! -e "$DEST" && ! -L "$DEST" ]]

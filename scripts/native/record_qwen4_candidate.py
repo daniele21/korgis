@@ -9,6 +9,16 @@ import subprocess
 import sys
 
 
+def executable_digest(path: Path) -> str:
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("candidate executable missing")
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def record(root: Path, backend: str, upstream: str, patched: str,
            patched_tree: str, korgis: str, korgis_tree: str) -> dict:
     revisions = (upstream, patched, patched_tree, korgis, korgis_tree)
@@ -36,10 +46,7 @@ def record(root: Path, backend: str, upstream: str, patched: str,
     for flag in flags:
         if not re.search(r"(?<![\w-])" + re.escape(flag) + r"(?![\w-])", help_text):
             raise ValueError(f"candidate CLI lacks {flag}")
-    digest = hashlib.sha256()
-    with binary.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
+    smoke_digest = executable_digest(root / "bin" / "korgis-qwen4-device-smoke")
     return {
         "schema": "korgis-qwen4-experimental-build-v1",
         "backend": backend,
@@ -48,7 +55,8 @@ def record(root: Path, backend: str, upstream: str, patched: str,
         "patched_source_tree": patched_tree,
         "korgis_checkout_commit": korgis,
         "korgis_checkout_tree": korgis_tree,
-        "binary_sha256": digest.hexdigest(),
+        "binary_sha256": executable_digest(binary),
+        "device_smoke_sha256": smoke_digest,
         "verified_cli_flags": flags,
         "official_release": False,
         "model_inference_exercised": False,

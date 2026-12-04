@@ -29,6 +29,7 @@ def _fixture(tmp_path, commit=_PATCHED, flags=True):
         encoding="utf-8",
     )
     binary.chmod(0o700)
+    (bin_dir / "korgis-qwen4-device-smoke").write_bytes(b"synthetic smoke")
     return binary
 
 
@@ -45,6 +46,7 @@ def test_candidate_receipt_distinguishes_patched_source(tmp_path):
     assert receipt["model_inference_exercised"] is False
     assert receipt["device_memory_safety_claim"] is False
     assert receipt["binary_sha256"] == hashlib.sha256(binary.read_bytes()).hexdigest()
+    assert receipt["device_smoke_sha256"] == hashlib.sha256(b"synthetic smoke").hexdigest()
     assert str(tmp_path) not in str(receipt)
 
 
@@ -58,3 +60,10 @@ def test_candidate_receipt_fails_closed(tmp_path, commit, flags):
 def test_candidate_receipt_refuses_official_revision(tmp_path):
     with pytest.raises(ValueError):
         _record(tmp_path, _UPSTREAM)
+
+
+def test_candidate_receipt_requires_retained_smoke(tmp_path):
+    _fixture(tmp_path)
+    (tmp_path / "bin" / "korgis-qwen4-device-smoke").unlink()
+    with pytest.raises(ValueError, match="candidate executable missing"):
+        _record(tmp_path)

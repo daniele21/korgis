@@ -82,7 +82,7 @@ static bool is_mapped(void * address, size_t page) {
 
 // Real GGML routed matmul/SwiGLU/down operations, resident vs selected reads.
 // Synthetic F32 CPU only; not the production Qwen cache or Metal execution.
-static void routed_equivalence(const char * root) {
+static void routed_equivalence(const char * root, bool require_routed_gpu) {
     constexpr int width = 32, experts = 8, selected = 2, tokens = 3;
     constexpr size_t stride = width*width*sizeof(float), tensor_bytes = experts*stride;
     temporary_file file(root);
@@ -229,6 +229,7 @@ static void routed_equivalence(const char * root) {
     auto * device = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
     if (!device) device = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU);
     if (!device) {
+        require(!require_routed_gpu, "required routed GPU unavailable");
         std::puts("SKIP: compact wave scheduler device unavailable (CPU oracle passed)");
         return;
     }
@@ -251,8 +252,12 @@ static void routed_equivalence(const char * root) {
     auto * probe_ids = ggml_new_tensor_2d(probe_ctx.get(), GGML_TYPE_I32, selected, tokens);
     const bool routed_gpu = ggml_backend_supports_op(gpu.get(),
         ggml_mul_mat_id(probe_ctx.get(), probe_w, probe_x, probe_ids));
+    const std::string desc = ggml_backend_dev_description(device);
+    if (require_routed_gpu) {
+        require(desc.find("Paravirtual") == std::string::npos && routed_gpu,
+                "required non-paravirtual routed GPU unavailable");
+    }
     if (!routed_gpu) {
-        const std::string desc = ggml_backend_dev_description(device);
         require(desc.find("Paravirtual") != std::string::npos,
                 "physical/unknown GPU lacks routed matmul");
         std::puts("UNAVAILABLE: paravirtual GPU routed matmul; testing copy boundary with gathers only");
@@ -472,7 +477,9 @@ static void ple_equivalence(const char * root) {
 
 int main(int argc, char ** argv) {
     try {
-        require(argc == 2, "temporary root required");
+        require(argc == 2 || (argc == 3 && std::strcmp(argv[2], "--require-routed-gpu") == 0),
+                "usage: korgis-file-only-smoke TMP_DIR [--require-routed-gpu]");
+        const bool require_routed_gpu = argc == 3;
         const long page_result = sysconf(_SC_PAGESIZE);
         require(page_result > 0, "page size unavailable");
         const size_t p = static_cast<size_t>(page_result);
@@ -532,8 +539,9 @@ int main(int argc, char ** argv) {
                 "expert shape or stride changed");
 
         std::puts("PASS: strict mmap interiors, shared boundary pages, retained pread and metadata-only ggml buffer");
-        routed_equivalence(argv[1]);
+        routed_equivalence(argv[1], require_routed_gpu);
         ple_equivalence(argv[1]);
+        if (require_routed_gpu) std::puts("PASS: strict routed GPU synthetic oracle");
         return 0;
     } catch (const std::exception & exc) {
         std::fprintf(stderr, "FAIL: %s\n", exc.what());

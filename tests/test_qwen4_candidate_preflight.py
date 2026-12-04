@@ -128,7 +128,7 @@ def test_preflight_reports_partial_floor_without_admission_credit(tmp_path, monk
     monkeypatch.delenv("LOCAL_LLM_MEMORY_HEADROOM_BYTES", raising=False)
     monkeypatch.delenv("LOCAL_LLM_MEMORY_HEADROOM_GIB", raising=False)
     monkeypatch.setenv("LOCAL_LLM_HOST_MEMORY_GUARD", "0" if guard_disabled else "1")
-    report = preflight(first, tmp_path, expected_source=_SOURCE, cache_mib=1024)
+    report = preflight(None, tmp_path, expected_source=_SOURCE, cache_mib=1024, expected_tree="b" * 40)
     assert report["load_authorized"] is False
     assert report["resident_discount_applied"] is False
     assert report["device_memory_safety_claim"] is False
@@ -143,3 +143,18 @@ def test_preflight_reports_partial_floor_without_admission_credit(tmp_path, monk
         assert preview["estimate_bytes"] == receipt.size_bytes + 1024**3
         assert preview["envelope"]["complete"] is False
         assert preview["load_authorized"] is False
+
+
+def test_candidate_identity_checks_optional_smoke_and_expected_tree(tmp_path):
+    _, receipt = _candidate(tmp_path)
+    smoke = tmp_path / "bin" / "korgis-qwen4-device-smoke"
+    smoke.write_bytes(b"test executable")
+    receipt["device_smoke_sha256"] = hashlib.sha256(smoke.read_bytes()).hexdigest()
+    (tmp_path / "candidate-identity.json").write_text(json.dumps(receipt), encoding="utf-8")
+    identity = candidate_identity(tmp_path, _SOURCE, expected_tree="b" * 40)
+    assert identity["device_smoke_sha256"] == receipt["device_smoke_sha256"]
+    with pytest.raises(ValueError, match="candidate_tree_mismatch"):
+        candidate_identity(tmp_path, _SOURCE, expected_tree="e" * 40)
+    smoke.write_bytes(b"modified")
+    with pytest.raises(ValueError, match="candidate_smoke_digest_mismatch"):
+        candidate_identity(tmp_path, _SOURCE)
