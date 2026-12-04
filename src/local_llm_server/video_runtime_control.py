@@ -12,7 +12,7 @@ from pathlib import Path
 from .adaptive_memory import MemoryProfile, plan_memory
 from .resource_observation import _observer_for_platform
 from .stable_diffusion_cpp_compat import resolve_sd_server_binary
-from .video_runtime import DEFAULT_ROOT, launch_command
+from .video_runtime import DEFAULT_ROOT, TextEncoder, launch_command
 from .video_runtime_receipt import RuntimeReceipt
 
 
@@ -72,17 +72,19 @@ class VideoRuntimeControl:
 
     def start(self, profile: MemoryProfile, budget_gib: int | None, prefetch: bool | None,
               *, force_low_memory: bool = False, extended_flash_attention: bool = False,
-              vae_direct_convolution: bool = False, residency_trace: bool = False) -> dict:
+              vae_direct_convolution: bool = False, residency_trace: bool = False,
+              text_encoder: TextEncoder = "bf16") -> dict:
         with self._lock:
             if self._shutting_down:
                 raise ValueError("Video runtime owner is shutting down.")
             return self._start(profile, budget_gib, prefetch, force_low_memory=force_low_memory,
                                extended_flash_attention=extended_flash_attention,
-                               vae_direct_convolution=vae_direct_convolution, residency_trace=residency_trace)
+                               vae_direct_convolution=vae_direct_convolution, residency_trace=residency_trace,
+                               text_encoder=text_encoder)
 
     def _start(self, profile: MemoryProfile, budget_gib: int | None, prefetch: bool | None,
                *, force_low_memory: bool, extended_flash_attention: bool,
-               vae_direct_convolution: bool, residency_trace: bool) -> dict:
+               vae_direct_convolution: bool, residency_trace: bool, text_encoder: TextEncoder) -> dict:
         if not self.enabled or not self.supported():
             raise ValueError("Managed video runtime is disabled or unsupported. Enable it on Apple Silicon.")
         state = self.snapshot()
@@ -101,8 +103,8 @@ class VideoRuntimeControl:
             )
         binary = resolve_sd_server_binary({})
         model_dir = Path(os.getenv("KORGIS_VIDEO_MODEL_DIR", DEFAULT_ROOT)).expanduser()
-        command = launch_command(binary, model_dir, self.port, plan)
-        public_plan = plan.public()
+        command = launch_command(binary, model_dir, self.port, plan, text_encoder=text_encoder)
+        public_plan = {**plan.public(), "text_encoder": text_encoder}
         # Inventory is an explicit diagnostic via /memory-plan, never part of
         # runtime admission or process spawn. Large metadata reads must not
         # hold the runtime/store locks or delay Start anyway.

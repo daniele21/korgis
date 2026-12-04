@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .memory_envelope import MemoryComponent, MemoryEnvelope
 from .tensor_inventory import inspect_tensor_file
-from .video_runtime import ARTIFACTS
+from .video_runtime import artifact_paths
 
 _PHASES = {"text_encoding": ("--llm", "te"), "diffusion": ("--diffusion-model", "diffusion"),
            "audio_vae": ("--audio-vae", "vae"), "video_vae": ("--vae", "vae")}
@@ -17,7 +17,8 @@ _GIB = 1024**3
 
 
 def describe_video_memory(root: Path, plan: dict) -> dict:
-    artifacts = {phase: inspect_tensor_file(root / ARTIFACTS[flag])
+    paths = artifact_paths(plan.get("text_encoder", "bf16"))
+    artifacts = {phase: inspect_tensor_file(root / paths[flag])
                  for phase, (flag, _) in _PHASES.items()}
     files = [a["file_bytes"] for a in artifacts.values()]
     payloads = [a["tensor_payload_bytes"] for a in artifacts.values()]

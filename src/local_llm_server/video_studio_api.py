@@ -31,9 +31,9 @@ from pydantic import BaseModel, Field
 from .adaptive_memory import MemoryProfile, plan_memory
 from .resource_observation import _observer_for_platform
 from .video_runtime_control import VideoRuntimeControl
-from .video_runtime import DEFAULT_ROOT
+from .video_runtime import DEFAULT_ROOT, TextEncoder, artifact_paths
 from .video_memory import describe_video_memory
-from .video_benchmark import BenchmarkLab, BenchmarkRequest
+from .video_benchmark import BenchmarkLab, BenchmarkRequest, benchmark_payload
 from .video_performance import begin_capture, sample_capture, finish_capture, update_live_phase
 
 MODEL = "ltx-2.5-distilled-gguf-q4"
@@ -56,6 +56,7 @@ class RuntimeStartRequest(BaseModel):
     extended_flash_attention: bool = False
     vae_direct_convolution: bool = False
     residency_trace: bool = False
+    text_encoder: TextEncoder = "bf16"
 
 
 def require_loopback(request: APIRequest) -> None:
@@ -363,7 +364,7 @@ def install_video_studio_api(application: FastAPI) -> FastAPI:
                                      force_low_memory=payload.force_low_memory,
                                      extended_flash_attention=payload.extended_flash_attention,
                                      vae_direct_convolution=payload.vae_direct_convolution,
-                                     residency_trace=payload.residency_trace)
+                                     residency_trace=payload.residency_trace, text_encoder=payload.text_encoder)
             except (OSError, ValueError) as exc:
                 raise HTTPException(409, str(exc)) from exc
 
@@ -439,7 +440,7 @@ def install_video_studio_api(application: FastAPI) -> FastAPI:
     def memory_plan(profile: MemoryProfile = "automatic", budget_gib: int | None = None,
                     prefetch: bool | None = None, force_low_memory: bool = False,
                     extended_flash_attention: bool = False, vae_direct_convolution: bool = False,
-                    residency_trace: bool = False):
+                    residency_trace: bool = False, text_encoder: TextEncoder = "bf16"):
         try:
             plan = plan_memory(_observer_for_platform().snapshot(), profile, budget_gib, prefetch,
                                force_low_memory=force_low_memory,
@@ -447,7 +448,7 @@ def install_video_studio_api(application: FastAPI) -> FastAPI:
                                vae_direct_convolution=vae_direct_convolution, residency_trace=residency_trace)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
-        result = plan.public()
+        result = {**plan.public(), "text_encoder": text_encoder}
         result["memory_diagnostics"] = describe_video_memory(
             Path(os.getenv("KORGIS_VIDEO_MODEL_DIR", DEFAULT_ROOT)).expanduser(), result)
         return result
@@ -562,6 +563,21 @@ def install_video_studio_api(application: FastAPI) -> FastAPI:
                 raise HTTPException(422, "Select a completed job with a fixed seed.")
             if req.force_low_memory and any(c.profile != "low-memory" or c.prefetch for c in req.cases):
                 raise HTTPException(422, "Forced suites require low-memory placement and disabled prefetch.")
+            model_dir = Path(os.getenv("KORGIS_VIDEO_MODEL_DIR", DEFAULT_ROOT)).expanduser()
+            for case in req.cases:
+                try:
+                    native_payload(VideoRequest(**benchmark_payload(source["request"], case.model_dump())))
+                except ValueError as exc:
+                    raise HTTPException(422, str(exc)) from exc
+                if case.text_encoder == "q8_0":
+                    path = model_dir / artifact_paths(case.text_encoder)["--llm"]
+                    try:
+                        with path.open("rb") as stream:
+                            valid = stream.read(4) == b"GGUF"
+                    except OSError:
+                        valid = False
+                    if not valid:
+                        raise HTTPException(422, "Install the converted Q8_0 LTX encoder before running this suite.")
             return lab.create(req)
 
     @application.post("/api/v1/video-studio/benchmarks/cancel", tags=["Video Studio"])

@@ -67,3 +67,24 @@ def test_recovery_does_not_automatically_resume(tmp_path):
     restarted.recover()
     assert restarted.history()[0]["status"] == "interrupted"
     assert not restarted.busy
+
+
+def test_frontier_changes_workload_without_changing_prompt_seed_or_fps():
+    import pytest
+    from local_llm_server.video_benchmark import BenchmarkCase, benchmark_payload
+    from local_llm_server.video_studio_api import VideoRequest, native_payload
+
+    source = VideoRequest(prompt="same", seed=42, width=512, height=288, fps=24).model_dump()
+    for workload, shape in [
+        ("reference", (512, 288, 33)), ("fast_draft", (384, 256, 17)),
+        ("long_clip", (512, 288, 65)), ("higher_resolution", (768, 448, 33)),
+    ]:
+        config = BenchmarkCase(label=workload, budget_gib=20, workload=workload,
+                               text_encoder="q8_0").model_dump()
+        payload = benchmark_payload(source, config)
+        assert tuple(payload[k] for k in ("width", "height", "video_frames")) == shape
+        assert payload["prompt"] == "same" and payload["seed"] == 42 and payload["fps"] == 24
+        assert payload["preview"] is False
+        native_payload(VideoRequest(**payload))
+    with pytest.raises(ValueError, match="text-to-video"):
+        benchmark_payload({**source, "init_image": "some image"}, config)

@@ -14,9 +14,25 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from .adaptive_memory import MemoryProfile
+from .video_runtime import TextEncoder
 
 ACTIVE = {"pending", "starting", "running", "cancelling"}
 TERMINAL = {"completed", "failed", "cancelled", "lost"}
+Workload = Literal["reference", "fast_draft", "long_clip", "higher_resolution"]
+WORKLOADS = {
+    "fast_draft": {"width": 384, "height": 256, "video_frames": 17},
+    "long_clip": {"width": 512, "height": 288, "video_frames": 65},
+    "higher_resolution": {"width": 768, "height": 448, "video_frames": 33},
+}
+
+
+def benchmark_payload(source: dict, config: dict) -> dict:
+    workload = config.get("workload", "reference")
+    overrides = WORKLOADS[workload] if workload != "reference" else {}
+    if overrides and source.get("init_image"):
+        raise ValueError("Workload frontier trials require a text-to-video reference.")
+    return {**source, **overrides, "preview": False, **{k: config[k] for k in (
+        "spatial_tiling", "temporal_tiling", "tile_size", "tile_overlap")}}
 
 
 class BenchmarkCase(BaseModel):
@@ -26,6 +42,8 @@ class BenchmarkCase(BaseModel):
     prefetch: bool = False
     extended_flash_attention: bool = False
     vae_direct_convolution: bool = False
+    text_encoder: TextEncoder = "bf16"
+    workload: Workload = "reference"
     spatial_tiling: bool = True
     temporal_tiling: bool = True
     tile_size: Literal[128, 256, 384, 512, 768] = 256
@@ -119,7 +137,8 @@ class BenchmarkLab:
                 control.start(config["profile"], config["budget_gib"], config["prefetch"],
                               force_low_memory=suite["force_low_memory"],
                               extended_flash_attention=config.get("extended_flash_attention", False),
-                              vae_direct_convolution=config.get("vae_direct_convolution", False))
+                              vae_direct_convolution=config.get("vae_direct_convolution", False),
+                              text_encoder=config.get("text_encoder", "bf16"))
                 case["status"] = suite["status"] = "starting"
             elif suite["status"] == "starting":
                 state = control.snapshot()
@@ -130,8 +149,7 @@ class BenchmarkLab:
                 validate_ready()
                 source = get_job(suite["source_job_id"])["request"]
                 config = case["config"]
-                payload = dict(source, preview=False, **{k: config[k] for k in (
-                    "spatial_tiling", "temporal_tiling", "tile_size", "tile_overlap")})
+                payload = benchmark_payload(source, config)
                 job = submit(payload)
                 case.update(status="running", job_id=job["id"])
                 suite["status"] = "running"

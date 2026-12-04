@@ -132,3 +132,24 @@ def test_residency_trace_is_opt_in_and_does_not_change_placement():
     assert traced.arguments() == base.arguments() + ["--log-level", "debug"]
     assert traced.public()["residency_trace"] is True
     assert traced.placement == base.placement
+
+
+def test_quantized_encoder_is_explicit_and_never_falls_back(tmp_path):
+    from local_llm_server.video_runtime import TEXT_ENCODERS
+
+    plan = plan_memory(snapshot())
+    for relative in ARTIFACTS.values():
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x")
+    with pytest.raises(ValueError, match="Q8_0 encoder not installed"):
+        launch_command(tmp_path / "sd-server", tmp_path, 8095, plan, text_encoder="q8_0")
+    q8 = tmp_path / TEXT_ENCODERS["q8_0"]
+    q8.write_bytes(b"bad")
+    with pytest.raises(ValueError, match="not a GGUF"):
+        launch_command(tmp_path / "sd-server", tmp_path, 8095, plan, text_encoder="q8_0")
+    q8.write_bytes(b"GGUFfixture")
+    command = launch_command(tmp_path / "sd-server", tmp_path, 8095, plan, text_encoder="q8_0")
+    assert command[command.index("--llm") + 1] == str(q8)
+    baseline = launch_command(tmp_path / "sd-server", tmp_path, 8095, plan)
+    assert baseline[baseline.index("--llm") + 1] == str(tmp_path / TEXT_ENCODERS["bf16"])
