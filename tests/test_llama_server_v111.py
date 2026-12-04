@@ -149,3 +149,16 @@ def test_native_cache_overrides_cannot_escape_runtime_identity(monkeypatch, env)
 def test_v111_cache_flag_must_be_advertised():
     with pytest.raises(RuntimeError, match="required"):
         _cmd(_CACHE_CFG, help_text="--lazy-mode MODE\n--cpu-moe\n--no-repack")
+
+
+def test_v111_invalid_repack_cache_combination_precedes_binary_probe():
+    def unexpected_probe(_):
+        pytest.fail("invalid cache combination must be rejected before probing the binary")
+
+    with pytest.raises(ValueError, match="repack off"):
+        build_llama_server_command(
+            binary="/tmp/server", model_path="/tmp/model.gguf", mmproj_path=None,
+            host="127.0.0.1", port=8091,
+            cfg={**_CACHE_CFG, "llama_server_repack_mode": "on"},
+            compatibility=_compat(), v1_help_runner=unexpected_probe,
+        )

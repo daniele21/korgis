@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from .llama_server_v1_options import _read_help
+from .llama_server_v1_options import _read_help, validate_v111_cache_config
 
 
 def build_lazy_option_args(
@@ -40,6 +40,7 @@ def build_lazy_option_args(
             raise ValueError(f"Use Korgis expert placement configuration, not {key}")
     if placement == "cpu" and (mode == "off" or load_mode != "mmap"):
         raise ValueError("experimental CPU expert placement requires lazy on/auto and mmap")
+    validate_v111_cache_config(cfg)
     help_text = _read_help(binary, help_runner=help_runner)
     if not re.search(r"(?<![\w-])--lazy-mode(?![\w-])", help_text):
         raise RuntimeError("Selected llama-server does not advertise --lazy-mode")
