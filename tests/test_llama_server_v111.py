@@ -62,3 +62,27 @@ def test_native_environment_cannot_override(monkeypatch):
     monkeypatch.setenv("LLAMA_ARG_LAZY_MODE", "on")
     with pytest.raises(ValueError, match="LLAMA_ARG_LAZY_MODE"):
         _cmd()
+
+
+def test_cpu_expert_placement_is_opt_in_and_identity_bound():
+    cfg = {"llama_server_lazy_mode": "on", "llama_server_load_mode": "mmap",
+           "llama_server_expert_placement": "cpu"}
+    cmd = _cmd(cfg, help_text="--lazy-mode MODE\n--cpu-moe")
+    assert "--cpu-moe" in cmd
+    assert "--cpu-moe" not in _cmd()
+    assert resolved_config_digest(cfg) != resolved_config_digest(
+        {**cfg, "llama_server_expert_placement": "auto"}
+    )
+    with pytest.raises(RuntimeError, match="--cpu-moe"):
+        _cmd(cfg)
+    with pytest.raises(ValueError, match="v1.1.1"):
+        _cmd(cfg, compatibility=_compat("2d8a325", 1))
+    with pytest.raises(ValueError, match="requires lazy"):
+        _cmd({"llama_server_expert_placement": "cpu", "llama_server_load_mode": "mmap"})
+
+
+@pytest.mark.parametrize("env", ["LLAMA_ARG_CPU_MOE", "LLAMA_ARG_N_CPU_MOE", "LLAMA_ARG_OVERRIDE_TENSOR"])
+def test_native_expert_placement_env_cannot_change_identity(monkeypatch, env):
+    monkeypatch.setenv(env, "1")
+    with pytest.raises(ValueError, match=env):
+        _cmd()

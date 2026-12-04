@@ -576,3 +576,12 @@ current verified receipt, checks the tool digest and host pressure, and
 reports the official no-alloc model/context/compute estimates per device.
 It does not load an inference server or authorize admission. Context 8192
 is a separate estimate for MCB. Existing installations are never overwritten.
+
+
+For the attributed v1.1.1 lazy pilot, `LOCAL_LLM_SERVER_EXPERT_PLACEMENT`
+accepts `auto` (normal native placement) or experimental `cpu`
+(`--cpu-moe`, requires explicit mmap and lazy on/auto).
+The resolved setting is included in runtime identity; native CPU-MoE
+and tensor-override environment variables are rejected to prevent
+unrecorded placement. It is not expert SSD streaming or a memory
+discount. Admission continues to count the complete artifact.

@@ -106,6 +106,7 @@ models:
       llama_server_bin: ~/.local-llm/engines/llama-cpp/v1.1.1-1579b02/bin/llama-server
       llama_server_load_mode: mmap
       llama_server_lazy_mode: "on"
+      llama_server_expert_placement: auto
       llama_server_fit: true
       llama_server_fit_target_mib: 6144
       llama_server_fit_ctx: 8192

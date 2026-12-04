@@ -29,7 +29,22 @@ def build_lazy_option_args(
             "llama_server_moe_cache_mib", "llama_server_moe_cache_cpu_share",
         )):
             raise ValueError("lazy tensor loading cannot be combined with MoE cache experiments")
+    placement = cfg.get("llama_server_expert_placement")
+    if placement is None:
+        placement = "auto"
+    if placement not in ("auto", "cpu"):
+        raise ValueError("llama_server_expert_placement must be auto or cpu")
+    for key in ("LLAMA_ARG_CPU_MOE", "LLAMA_ARG_N_CPU_MOE", "LLAMA_ARG_OVERRIDE_TENSOR"):
+        if os.getenv(key) is not None:
+            raise ValueError(f"Use Korgis expert placement configuration, not {key}")
+    if placement == "cpu" and (mode == "off" or load_mode != "mmap"):
+        raise ValueError("experimental CPU expert placement requires lazy on/auto and mmap")
     help_text = _read_help(binary, help_runner=help_runner)
     if not re.search(r"(?<![\w-])--lazy-mode(?![\w-])", help_text):
         raise RuntimeError("Selected llama-server does not advertise --lazy-mode")
-    return ["--lazy-mode", mode]
+    args = ["--lazy-mode", mode]
+    if placement == "cpu":
+        if not re.search(r"(?<![\w-])--cpu-moe(?![\w-])", help_text):
+            raise RuntimeError("Selected llama-server does not advertise --cpu-moe")
+        args.append("--cpu-moe")
+    return args

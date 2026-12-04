@@ -91,3 +91,10 @@ The API now exports Darwin process physical footprint and cumulative disk
 and page-in counters scoped to the owning process. These are not exclusive
 Metal memory or physical SSD traffic; do not sum overlapping process scopes.
 Calibrate peak load and steady-state separately before changing admission.
+
+
+Serving now exposes the same CPU-expert placement as an explicitly
+selected v1.1.1 runtime option, not the registry default. Both placement
+variants remain subject to unchanged admission. MCB's initial Qwen4
+configuration requires `auto`; CPU placement needs its own qualified
+execution configuration and lineage.
