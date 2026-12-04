@@ -83,7 +83,11 @@ class ArtifactShardStamp:
 
     def __post_init__(self) -> None:
         _validate_sha256(self.sha256)
-        if not self.path or self.size_bytes <= 0 or min(
+        if not isinstance(self.path, str) or not self.path or any(
+            type(value) is not int for value in (
+                self.size_bytes, self.mtime_ns, self.ctime_ns, self.inode, self.device
+            )
+        ) or self.size_bytes <= 0 or min(
             self.mtime_ns, self.ctime_ns, self.inode, self.device
         ) < 0:
             raise ValueError("invalid_gguf_shard_stamp")
@@ -237,7 +241,9 @@ class ArtifactVerificationReceipt:
         payload: Mapping[str, Any],
     ) -> "ArtifactVerificationReceipt":
         raw_shards = payload.get("shards", [])
-        if not isinstance(raw_shards, list) or len(raw_shards) > 64:
+        if not isinstance(raw_shards, list) or len(raw_shards) > 64 or not all(
+            isinstance(part, dict) for part in raw_shards
+        ):
             raise ValueError("invalid_gguf_manifest_receipt")
         shards = tuple(ArtifactShardStamp(**part) for part in raw_shards)
         return cls(

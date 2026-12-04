@@ -305,6 +305,10 @@ class LlamaServerEngine:
     def __init__(self, cfg: dict[str, Any]) -> None:
         self.cfg = cfg
         self.model_path = Path(cfg["model_path"]).expanduser()
+        from .gguf_artifacts import gguf_shard_paths, is_numbered_gguf
+
+        if is_numbered_gguf(self.model_path):
+            gguf_shard_paths(self.model_path)
         self.mmproj_path = (
             Path(cfg["mmproj_path"]).expanduser() if cfg.get("mmproj_path") else None
         )

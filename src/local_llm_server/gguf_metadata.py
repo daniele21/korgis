@@ -193,6 +193,8 @@ def bundle_headers(path: Path, keys: set[str] | None = None) -> tuple[GgufHeader
     wanted = {"general.architecture", "general.alignment", "split.no",
               "split.count", "split.tensors.count", *(keys or ())}
     headers = tuple(file_header(part, wanted) for part in paths)
+    if sum(len(h.tensors) for h in headers) > _MAX_ENTRIES:
+        raise InventoryError("bundle_tensor_limit_exceeded")
     first = headers[0].metadata
     architecture = first.get("general.architecture")
     if not architecture:
@@ -205,6 +207,8 @@ def bundle_headers(path: Path, keys: set[str] | None = None) -> tuple[GgufHeader
         if len(headers) > 1:
             if meta.get("split.no") != i or meta.get("split.count", len(headers)) != len(headers):
                 raise InventoryError("shard_number_mismatch")
+            if "split.tensors.count" in meta and meta["split.tensors.count"] != first.get("split.tensors.count"):
+                raise InventoryError("shard_tensor_count_mismatch")
             if i == 0 and meta.get("split.count") != len(headers):
                 raise InventoryError("shard_number_mismatch")
         elif meta.get("split.count", 1) != 1 or meta.get("split.no", 0) != 0:
