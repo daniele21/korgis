@@ -535,3 +535,24 @@ The public runtime identity exposes backend/version, Q4_K_M quantization and the
 configuration digest. Its evidence grade remains partial because the current generic
 `verify-artifact` command is single-file; Korgis does not collapse three component hashes into
 a fictitious single-file digest.
+
+### Numbered GGUF and Qwen4 metadata inventory
+
+Pass the first numbered shard of an existing local model. All sibling
+shards must be present; unrelated GGUFs and the projector are not included.
+The resident estimate counts the full shard size, even if a lower model
+weight estimate or registry size is configured. No lazy memory discount.
+
+```bash
+python -m local_llm_server.qwen4_gguf_inventory --model-path /path/to/model-00001-of-00002.gguf
+```
+
+The diagnostic checks shard numbering, cross-shard tensor count, duplicate
+names, quantization and spans; reports the Qwen4 per-layer embedding
+table and routed expert weights separately. Lazy on/auto/off scenarios
+describe serialized bytes only; actual RAM and buffers remain unknown.
+Optional `--hash-bundle` reads all shards and reports the ordered manifest
+digest; `verify-artifact` persists a complete receipt for registered numbered
+GGUFs. Any changed shard invalidates it. A first-file SHA cannot certify the
+complete model. The experimental OLMoE streaming preflight remains
+single-file only. No projector is implicitly loaded or included.
