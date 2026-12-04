@@ -47,11 +47,16 @@ STAGE="$(mktemp -d "$(dirname "$DEST")/.qwen-candidate.XXXXXXXX")"
 python3 "$DIR/native/run_expert_reader_smoke.py"
 bash "$DIR/apply_qwen4_cache_pread_candidate.sh" "$SOURCE"
 cp "$ROOT/tests/native/qwen4_file_only_smoke.cpp" "$SOURCE/src/korgis-file-only-smoke.cpp"
+cp "$DIR/native/qwen4_candidate_fit.cpp" "$SOURCE/src/korgis-qwen4-candidate-fit.cpp"
 cat >> "$SOURCE/src/CMakeLists.txt" <<'CMAKE'
 
 add_executable(korgis-file-only-smoke korgis-file-only-smoke.cpp)
 target_link_libraries(korgis-file-only-smoke PRIVATE llama)
 target_compile_features(korgis-file-only-smoke PRIVATE cxx_std_17)
+add_executable(korgis-qwen4-candidate-fit korgis-qwen4-candidate-fit.cpp)
+target_link_libraries(korgis-qwen4-candidate-fit PRIVATE llama-common llama)
+target_include_directories(korgis-qwen4-candidate-fit PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(korgis-qwen4-candidate-fit PRIVATE cxx_std_17)
 CMAKE
 # Commit the exact patched tree in this disposable upstream checkout.
 # Never identify modified source with the official v1.1.1 source commit.
@@ -73,12 +78,14 @@ cmake -S "$SOURCE" -B "$SCRATCH/build" \
   -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF \
   -DLLAMA_BUILD_COMMIT="$PATCHED" -DLLAMA_BUILD_NUMBER=2 \
   -DBUILD_SHARED_LIBS=OFF "${BACKEND_FLAGS[@]}"
-cmake --build "$SCRATCH/build" --config Release --target korgis-file-only-smoke llama-server --parallel 3
+cmake --build "$SCRATCH/build" --config Release --target korgis-file-only-smoke llama-server korgis-qwen4-candidate-fit --parallel 3
 "$SCRATCH/build/bin/korgis-file-only-smoke" "$SCRATCH"
+"$SCRATCH/build/bin/korgis-qwen4-candidate-fit" --diagnostic-contract
 mkdir "$STAGE/bin"
 # The experimental executable has a distinct name outside official discovery.
 mv "$SCRATCH/build/bin/llama-server" "$STAGE/bin/llama-server-qwen4-experimental"
 mv "$SCRATCH/build/bin/korgis-file-only-smoke" "$STAGE/bin/korgis-qwen4-device-smoke"
+mv "$SCRATCH/build/bin/korgis-qwen4-candidate-fit" "$STAGE/bin/korgis-qwen4-candidate-fit"
 rm -rf "$SCRATCH/build/bin"
 python3 "$DIR/native/record_qwen4_candidate.py" "$STAGE" "$BACKEND" "$PIN" "$PATCHED" "$PATCHED_TREE" "$KORGIS_SHA" "$KORGIS_TREE"
 [[ ! -e "$DEST" && ! -L "$DEST" ]]

@@ -72,6 +72,12 @@ def candidate_identity(directory: Path, expected_source: str, *, expected_tree: 
         if (not _hex(smoke_digest, 64) or smoke.is_symlink() or not smoke.is_file()
                 or sha256_file(smoke) != smoke_digest):
             raise ValueError("candidate_smoke_digest_mismatch")
+    fit_digest = data.get("candidate_fit_sha256")
+    if fit_digest is not None:
+        fit = directory / "bin" / "korgis-qwen4-candidate-fit"
+        if (not _hex(fit_digest, 64) or fit.is_symlink() or not fit.is_file()
+                or sha256_file(fit) != fit_digest):
+            raise ValueError("candidate_fit_digest_mismatch")
     # Whitelist public fields. Never copy arbitrary receipt keys or paths.
     result = {key: data[key] for key in (
         "upstream_commit", "patched_source_commit", "patched_source_tree",
@@ -79,6 +85,8 @@ def candidate_identity(directory: Path, expected_source: str, *, expected_tree: 
     )}
     if smoke_digest is not None:
         result["device_smoke_sha256"] = smoke_digest
+    if fit_digest is not None:
+        result["candidate_fit_sha256"] = fit_digest
     return result
 
 

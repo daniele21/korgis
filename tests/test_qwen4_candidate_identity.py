@@ -30,6 +30,7 @@ def _fixture(tmp_path, commit=_PATCHED, flags=True):
     )
     binary.chmod(0o700)
     (bin_dir / "korgis-qwen4-device-smoke").write_bytes(b"synthetic smoke")
+    (bin_dir / "korgis-qwen4-candidate-fit").write_bytes(b"synthetic fit")
     return binary
 
 
@@ -47,6 +48,7 @@ def test_candidate_receipt_distinguishes_patched_source(tmp_path):
     assert receipt["device_memory_safety_claim"] is False
     assert receipt["binary_sha256"] == hashlib.sha256(binary.read_bytes()).hexdigest()
     assert receipt["device_smoke_sha256"] == hashlib.sha256(b"synthetic smoke").hexdigest()
+    assert receipt["candidate_fit_sha256"] == hashlib.sha256(b"synthetic fit").hexdigest()
     assert str(tmp_path) not in str(receipt)
 
 
