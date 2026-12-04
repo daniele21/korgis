@@ -41,12 +41,10 @@ by expired diskcache exception #286. Upstream lazy auto threshold is
 strictly greater than 4 GiB; Korgis explicit v1.1.1 defaults to off,
 requires mmap for on/auto and rejects native env overrides and explicit SSD
 expert streaming. Native cache experiment conditions are below; v1.0.0 unchanged.
-Use text-only mode; projector separate. Real Mac evidence requires
-reviewed exact binary and complete artifacts, host headroom, matched
-context, one runtime, pressure/swap/TTFT/decode and lifecycle cleanup.
-Qwen4 text-only registry entry is explicit, never the default. MCB owns
-external evaluation; require a current all-shard receipt and public identity. Do not reuse the
-older experimental backend or enable the projector. A safe refusal is valid. Managed physical qualification remains blocked.
+Text-only, explicit non-default registry entry; no projector or old fork.
+Real Mac: reviewed binary, verified all-shard receipt, public identity,
+headroom, matched context, single runtime, pressure/swap/TTFT/decode and
+cleanup. Safe refusal is valid. MCB owns external evaluation.
 
 
 ## Native allocation estimate before real inference
@@ -176,12 +174,9 @@ Point RSS 5.18 GiB, system swap 31.77 GiB (no immediate pre-load baseline).
 The operator disabled host guard for this exploratory run. This proves
 functional generation only. No cleanup, residency or safe admission proof.
 
-Focus on Qwen4, not the small canary or dashboard. Pinned upstream
-`llama-model-loader.cpp` CPU override considers extra buffer types;
-`llama-model.cpp` only uses mmap buffers for supported default buffer
-types. `--no-repack` disables extra CPU layouts, a plausible way to
-avoid materialized weight copies. Cache eligibility requires actual
-host weight buffers; verify native logs rather than assuming allocation.
+Focus on Qwen4. Upstream CPU override considers extra buffer types;
+mmap needs supported default buffers. `--no-repack` may avoid materialized
+copies. Verify actual host buffers and cache eligibility in native logs.
 First compare CPU mmap + lazy with repack off, then opt-in native
 cache 1024/2048 MiB with share 0 initially, tuning CPU share only if
 measured cache is active and resource headroom allows. The launcher
