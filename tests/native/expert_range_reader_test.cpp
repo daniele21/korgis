@@ -1,5 +1,6 @@
 #include "expert_range_reader.h"
 #include "expert_read_pipeline.h"
+#include "expert_prefill_budget.h"
 #include <chrono>
 #include <array>
 #include <cassert>
@@ -12,6 +13,33 @@ using korgis::ssd::read_status;
 
 int main(int argc, char ** argv) {
     assert(argc == 3);
+    using korgis::ssd::safe_prefill_tokens;
+    static_assert(safe_prefill_tokens(0, 128, 8, 32) == 0);
+    static_assert(safe_prefill_tokens(7, 128, 8, 32) == 0);
+    static_assert(safe_prefill_tokens(8, 128, 8, 32) == 1);
+    static_assert(safe_prefill_tokens(63, 128, 8, 32) == 7);
+    static_assert(safe_prefill_tokens(64, 128, 8, 32) == 8);
+    static_assert(safe_prefill_tokens(127, 128, 8, 32) == 15);
+    static_assert(safe_prefill_tokens(128, 128, 8, 32) == 32);
+    static_assert(safe_prefill_tokens(256, 128, 8, 16) == 16);
+    static_assert(safe_prefill_tokens(128, 128, 0, 32) == 0);
+    static_assert(safe_prefill_tokens(128, 4, 8, 32) == 0);
+    static_assert(safe_prefill_tokens(128, 128, 8, 0) == 0);
+    // Exhaustive small geometries: match the native graph's distinct-ID bound.
+    for (uint32_t total = 1; total <= 32; ++total) {
+        for (uint32_t used = 1; used <= total; ++used) {
+            for (uint32_t slots = 0; slots <= total+2; ++slots) {
+                for (uint32_t ceiling : {8u, 32u}) {
+                    uint32_t expected = 0;
+                    for (uint32_t tokens = 1; tokens <= ceiling; ++tokens) {
+                        if (std::min(total, tokens*used) <= slots) expected = tokens;
+                    }
+                    assert(safe_prefill_tokens(slots, total, used, ceiling) == expected);
+                }
+            }
+        }
+    }
+
     const int fds[] = {open(argv[1], O_RDONLY), open(argv[2], O_RDONLY)};
     assert(fds[0] >= 0 && fds[1] >= 0);
     // Two shards, two 4-byte expert slabs after a 4-byte header.
