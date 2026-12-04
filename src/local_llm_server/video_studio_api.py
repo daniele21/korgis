@@ -44,6 +44,10 @@ NATIVE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 LOCAL_ID = re.compile(r"[a-f0-9]{32}")
 
 
+class OrphanStopRequest(BaseModel):
+    pid: int = Field(gt=1)
+
+
 class RuntimeStartRequest(BaseModel):
     profile: MemoryProfile = "automatic"
     budget_gib: int | None = Field(default=None, ge=4, le=256)
@@ -375,6 +379,19 @@ def install_video_studio_api(application: FastAPI) -> FastAPI:
                 raise HTTPException(409, "Wait for active jobs to finish or cancel them first.")
             control.close()
             return control.snapshot()
+
+    @application.post("/api/v1/video-studio/runtime/stop-orphan", tags=["Video Studio"])
+    def stop_orphan(payload: OrphanStopRequest, request: APIRequest):
+        require_loopback(request)
+        with store.lock:
+            if lab.busy or stopping.is_set():
+                raise HTTPException(409, "Benchmark or shutdown is in progress.")
+            if any(j["status"] not in TERMINAL for j in store.list()):
+                raise HTTPException(409, "Unfinished jobs exist; inspect the native process manually before stopping it.")
+            try:
+                return control.stop_orphan(payload.pid)
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from exc
 
     @application.post("/api/v1/video-studio/runtime/recover", tags=["Video Studio"])
     def recover_runtime(request: APIRequest):

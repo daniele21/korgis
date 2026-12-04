@@ -68,6 +68,7 @@ def test_forced_start_bypasses_only_available_memory_gate(monkeypatch, tmp_path)
     monkeypatch.setattr(module.socket, "socket", lambda: sock)
     process = Mock()
     process.poll.return_value = None
+    process.pid = 12345
     spawn = Mock(return_value=process)
     monkeypatch.setattr(module.subprocess, "Popen", spawn)
     with pytest.raises(ValueError, match="Insufficient memory"):

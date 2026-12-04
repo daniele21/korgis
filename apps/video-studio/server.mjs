@@ -34,10 +34,10 @@ const server=http.createServer((req,res)=>{
   if(req.headers.origin&&req.headers.origin!==origin&&req.headers.origin!=='http://localhost:'+port)return send(403,'Cross-origin request rejected.');
   const url=new URL(req.url,origin);
   const pathname=url.pathname;
-  const api=pathname==='/api/v1/resources'||/^\/api\/v1\/video-studio\/(?:capabilities|memory-plan|jobs(?:\/[a-f0-9]{32}(?:\/(?:cancel|content|report|log|export))?)?|benchmarks(?:\/cancel)?|runtime(?:\/(?:start|stop|recover|logs))?)$/.test(pathname);
+  const api=pathname==='/api/v1/resources'||/^\/api\/v1\/video-studio\/(?:capabilities|memory-plan|jobs(?:\/[a-f0-9]{32}(?:\/(?:cancel|content|report|log|export))?)?|benchmarks(?:\/cancel)?|runtime(?:\/(?:start|stop|stop-orphan|recover|logs))?)$/.test(pathname);
   if(api){
-    const isPost=pathname.endsWith('/jobs')||pathname.endsWith('/benchmarks')||/\/(?:start|stop|recover|cancel)$/.test(pathname);
-    const isGet=!/\/(?:start|stop|recover|cancel)$/.test(pathname);
+    const isPost=pathname.endsWith('/jobs')||pathname.endsWith('/benchmarks')||/\/(?:start|stop|stop-orphan|recover|cancel)$/.test(pathname);
+    const isGet=!/\/(?:start|stop|stop-orphan|recover|cancel)$/.test(pathname);
     if(!(req.method==='POST'&&isPost||req.method==='GET'&&isGet||req.method==='HEAD'&&pathname.endsWith('/content')))return send(405,'Unsupported method.');
     const length=Number(req.headers['content-length']||0);
     if(length>13_000_000)return send(413,'Request too large.');

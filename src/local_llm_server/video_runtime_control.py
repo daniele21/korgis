@@ -13,6 +13,7 @@ from .adaptive_memory import MemoryProfile, plan_memory
 from .resource_observation import _observer_for_platform
 from .stable_diffusion_cpp_compat import resolve_sd_server_binary
 from .video_runtime import DEFAULT_ROOT, launch_command
+from .video_runtime_receipt import RuntimeReceipt
 
 
 class VideoRuntimeControl:
@@ -25,6 +26,8 @@ class VideoRuntimeControl:
         self.started: float | None = None
         self.error: str | None = None
         self.log_path = root / "runtime.log"
+        self.receipt = RuntimeReceipt(root / "runtime-owner.json", port)
+        self._receipt_warning: str | None = None
         self._lock = threading.RLock()
         self._shutting_down = False
 
@@ -44,6 +47,7 @@ class VideoRuntimeControl:
             code = self.process.poll()
             if code is not None:
                 self.error = f"Owned runtime exited (code {code}). See runtime logs."
+                self.receipt.clear(self.process.pid)
                 self.process = None
                 self.plan = None
             elif self.started is not None and time.monotonic() - self.started > 300 and not self.port_open():
@@ -58,6 +62,8 @@ class VideoRuntimeControl:
             "enabled": self.enabled, "owned": owned, "status": status, "port": self.port,
             "startup_plan": self.plan if owned else None,
             "error": self.error, "platform_supported": self.supported(),
+            "recoverable_orphan_pid": self.receipt.orphan_pid() if status == "external" and self.enabled else None,
+            "ownership_warning": self._receipt_warning,
         }
 
     @staticmethod
@@ -109,10 +115,20 @@ class VideoRuntimeControl:
             self.process = subprocess.Popen(command, stdin=subprocess.DEVNULL,
                                             stdout=stream, stderr=subprocess.STDOUT,
                                             start_new_session=False)
+        self._receipt_warning = None if self.receipt.record(self.process.pid) else (
+            "Runtime ownership could not be persisted; orphan recovery may require manual cleanup.")
         self.plan = public_plan
         self.started = time.monotonic()
         self.error = None
         return self.snapshot()
+
+    def stop_orphan(self, expected_pid: int) -> dict:
+        with self._lock:
+            if not self.enabled or not self.supported() or self._shutting_down or self.process is not None:
+                raise ValueError("Orphan recovery requires a stopped managed runtime owner.")
+            self.receipt.stop_orphan(expected_pid)
+            self.error = None
+            return self.snapshot()
 
     def shutdown(self) -> None:
         with self._lock:
@@ -138,6 +154,8 @@ class VideoRuntimeControl:
                 except ProcessLookupError:
                     pass
                 process.wait(timeout=5)
+        if process is not None and process.poll() is not None:
+            self.receipt.clear(process.pid)
         self.process = None
         self.plan = None
         self.started = None

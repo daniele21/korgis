@@ -53,7 +53,7 @@ function renderRuntime(){
   const p=r?.startup_plan;
   const profiles={'automatic':'Automatic','performance':'Prioritize speed','low-memory':'Conserve memory'};
   set('runtime-summary',p?(p.force_low_memory?'Forced streaming · ':profiles[p.profile]+' · ')+p.backend_budget_gib+' GiB budget · '+(p.prefetch?'prefetch on':'prefetch off')+(p.extended_flash_attention?' · auto FA requested':'')+(p.vae_direct_convolution?' · direct VAE requested':'')+(p.residency_trace?' · debug trace':''):(r?.error?'Startup failed':null)||(r?.status==='external'?'External process — stop it before using managed mode':'Next startup: '+profiles[state.profile.profile]+(state.profile.budget_gib?' · '+state.profile.budget_gib+' GiB':' · automatic budget')));
-  const blocker=!state.connected?'Backend disconnected — check the npm terminal.':!enabled?'Managed runtime disabled. Start Video Studio via npm.':!r?.platform_supported?'Managed video requires Apple Silicon.':lab.busy?'A benchmark owns the runtime. Cancel it in Performance Lab first.':r?.status==='external'?'Another process is listening on the native port. Stop that process before starting.':owned?'Runtime already started. Stop it before changing settings.':active()?'Unfinished jobs block startup. Use Release interrupted jobs when the runtime is stopped.':state.busy?'A runtime request is in progress.':'';
+  const blocker=!state.connected?'Backend disconnected — check the npm terminal.':!enabled?'Managed runtime disabled. Start Video Studio via npm.':!r?.platform_supported?'Managed video requires Apple Silicon.':lab.busy?'A benchmark owns the runtime. Cancel it in Performance Lab first.':r?.status==='external'?(r.recoverable_orphan_pid?'A verified previous Video Studio runtime is still listening. Stop previous runtime to release the port.':'Another process is listening on the native port. Stop that process before starting.'):owned?'Runtime already started. Stop it before changing settings.':active()?'Unfinished jobs block startup. Use Release interrupted jobs when the runtime is stopped.':state.busy?'A runtime request is in progress.':'';
   $('start').disabled=!!blocker;
   $('force-start').disabled=!!blocker;
   set('startup-blocker',blocker);$('startup-blocker').hidden=!blocker||owned;
@@ -66,6 +66,8 @@ function renderRuntime(){
   $('stop').disabled=!state.connected||!owned||active()||state.busy||lab.busy;
   $('recover').hidden=!enabled||owned||r?.status==='external'||!active();
   $('recover').disabled=state.busy||!state.connected||lab.busy;
+  $('stop-orphan').hidden=!r?.recoverable_orphan_pid||owned||lab.busy;
+  $('stop-orphan').disabled=!state.connected||state.busy||active();
   $('preview').disabled=!state.caps?.preview_modes?.includes('proj');if($('preview').disabled)$('preview').checked=false;
   set('placement-note',p?(p.force_low_memory?'Forced startup · normal memory gate bypassed. ':'')+'Startup plan · not measured residency':'No owned runtime plan.');
   const values=p?.placement||{};
@@ -193,6 +195,7 @@ $('filter').addEventListener('change',renderHistory);$('history-search').addEven
 $('start').addEventListener('click',()=>mutate(()=>api('/runtime/start',state.profile)));
 $('force-start').addEventListener('click',()=>{if(!$('budget').checkValidity()){$('budget').reportValidity();return;}const requested=readProfile(),budget=requested.budget_gib;const kernels='\nExperimental kernels: extended Flash Attention '+(requested.extended_flash_attention?'ON':'OFF')+'; direct VAE convolution '+(requested.vae_direct_convolution?'ON':'OFF')+'; residency trace '+(requested.residency_trace?'ON':'OFF')+'.';if(confirm('Start despite low memory? Uses disk streaming, '+(budget??'up to 8')+' GiB backend budget and no prefetch. macOS may swap heavily, freeze or fail the generation. Save other work first.'+kernels)){$('memory-dialog').close();mutate(()=>api('/runtime/start',{...requested,profile:'low-memory',prefetch:false,force_low_memory:true}));}});
 $('stop').addEventListener('click',()=>mutate(()=>api('/runtime/stop',{})));
+$('stop-orphan').addEventListener('click',()=>{const pid=state.runtime?.recoverable_orphan_pid;if(pid&&confirm('Stop verified previous Video Studio runtime (PID '+pid+')? Ensure no other generation uses it.'))mutate(()=>api('/runtime/stop-orphan',{pid}));});
 $('recover').addEventListener('click',()=>{if(confirm('Mark unfinished jobs as lost? Saved videos will remain.'))mutate(()=>api('/runtime/recover',{}));});
 $('runtime-settings').addEventListener('click',openMemory);$('runtime-help').addEventListener('click',openMemory);
 $('close-memory').addEventListener('click',()=>$('memory-dialog').close());$('save-memory').addEventListener('click',closeMemory);
