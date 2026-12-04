@@ -6,6 +6,7 @@
 #include "ggml-backend.h"
 #include "ggml-cpu.h"
 #include "korgis-expert-read-pipeline.h"
+#include "korgis-selected-row-reader.h"
 #include <array>
 #include <cmath>
 #include <cstring>
@@ -170,6 +171,51 @@ static void routed_equivalence(const char * root) {
     std::puts("PASS: synthetic F32 CPU GGML routed equivalence and exact selected reads");
 }
 
+// Same GGML gather used by Qwen's PLE graph, with duplicate/out-of-order
+// rows and the same post-gather scale. CPU F32 control, not a full model.
+static void ple_equivalence(const char * root) {
+    constexpr int width = 32, nrows = 12;
+    constexpr size_t stride = width*sizeof(float);
+    const std::vector<uint32_t> ids{9, 1, 2, 9, 5, 1};
+    std::vector<float> table(width*nrows);
+    for (size_t i = 0; i < table.size(); ++i) table[i] = float(int(i%113)-56)/16.0f;
+    temporary_file file(root);
+    require(pwrite(file.fd, table.data(), table.size()*sizeof(float), 0)
+            == static_cast<ssize_t>(table.size()*sizeof(float)), "PLE fixture write");
+    std::vector<float> compact(width*ids.size(), 0);
+    std::vector<uint32_t> remap;
+    size_t ranges = 0, bytes = 0;
+    auto read = [&](int fd, void * dst, size_t n, off_t off) -> ssize_t {
+        ++ranges;
+        bytes += n;
+        if (off < 0 || off % stride || n % stride) { errno = EIO; return -1; }
+        for (size_t row = static_cast<size_t>(off)/stride; row < (static_cast<size_t>(off)+n)/stride; ++row) {
+            if (std::find(ids.begin(), ids.end(), row) == ids.end()) { errno = EIO; return -1; }
+        }
+        return ::pread(fd, dst, n, off);
+    };
+    require(korgis::ssd::gather_rows(&file.fd, 1, 0, 0, table.size()*sizeof(float),
+        stride, ids, compact.data(), compact.size()*sizeof(float), remap, read), "PLE gather failed");
+    require(ranges == 3 && bytes == 4*stride, "PLE read extent mismatch");
+    auto compute = [&](const std::vector<float> & source, const std::vector<uint32_t> & row_ids) {
+        std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx(
+            ggml_init({2*1024*1024, nullptr, false}), &ggml_free);
+        require(ctx != nullptr, "PLE context");
+        auto * weights = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, width, source.size()/width);
+        auto * rows = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_I32, row_ids.size());
+        std::memcpy(weights->data, source.data(), source.size()*sizeof(float));
+        for (size_t i = 0; i < row_ids.size(); ++i) static_cast<int32_t *>(rows->data)[i] = row_ids[i];
+        auto * result = ggml_scale(ctx.get(), ggml_get_rows(ctx.get(), weights, rows), 0.75f);
+        auto * graph = ggml_new_graph(ctx.get());
+        ggml_build_forward_expand(graph, result);
+        require(ggml_graph_compute_with_ctx(ctx.get(), graph, 1) == GGML_STATUS_SUCCESS, "PLE compute");
+        const auto * data = static_cast<const float *>(result->data);
+        return std::vector<float>(data, data+ggml_nelements(result));
+    };
+    require(compute(table, ids) == compute(compact, remap), "PLE gather mismatch");
+    std::puts("PASS: synthetic F32 PLE gather equivalence with exact selected reads");
+}
+
 int main(int argc, char ** argv) {
     try {
         require(argc == 2, "temporary root required");
@@ -233,6 +279,7 @@ int main(int argc, char ** argv) {
 
         std::puts("PASS: strict mmap interiors, shared boundary pages, retained pread and metadata-only ggml buffer");
         routed_equivalence(argv[1]);
+        ple_equivalence(argv[1]);
         return 0;
     } catch (const std::exception & exc) {
         std::fprintf(stderr, "FAIL: %s\n", exc.what());

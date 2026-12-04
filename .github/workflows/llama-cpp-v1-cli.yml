@@ -17,6 +17,7 @@ on:
       - "scripts/native/qwen4_cache_prefill.patch"
       - "scripts/native/expert_prefill_budget.h"
       - "scripts/native/selected_row_reader.h"
+      - "scripts/native/qwen4_ple_pread.patch"
       - "scripts/native/expert_read_pipeline.h"
       - "tests/native/expert_range_reader_test.cpp"
       - "tests/native/qwen4_file_only_smoke.cpp"
