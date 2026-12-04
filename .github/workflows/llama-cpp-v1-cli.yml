@@ -5,8 +5,26 @@ on:
     paths:
       - "src/local_llm_server/llama_server_compat.py"
       - "src/local_llm_server/llama_server_v1_options.py"
+      - "src/local_llm_server/llama_server_lazy_options.py"
+      - "tests/test_llama_server_v111.py"
       - ".github/workflows/llama-cpp-v1-cli.yml"
       - "scripts/install_llama_cpp_v1_macos.sh"
+      - "scripts/native/qwen4_fit_buffers.cpp"
+      - "scripts/native/qwen4_cache_pread.patch"
+      - "scripts/native/qwen4_cache_bounds.patch"
+      - "scripts/native/qwen4_file_only.patch"
+      - "scripts/native/qwen4_cache_pipeline.patch"
+      - "scripts/native/qwen4_cache_prefill.patch"
+      - "scripts/native/expert_prefill_budget.h"
+      - "scripts/native/expert_read_pipeline.h"
+      - "tests/native/expert_range_reader_test.cpp"
+      - "tests/native/qwen4_file_only_smoke.cpp"
+      - "scripts/native/expert_range_reader.h"
+      - "scripts/apply_qwen4_cache_pread_candidate.sh"
+      - "scripts/build_qwen4_candidate.sh"
+      - "scripts/native/record_qwen4_candidate.py"
+      - "tests/test_qwen4_candidate_identity.py"
+      - "src/local_llm_server/qwen4_fit_probe.py"
       - "tests/test_llama_cpp_v1_macos_installer.py"
       - "pyproject.toml"
       - "uv.lock"
@@ -125,3 +143,62 @@ jobs:
           "$BINARY" --version
           test -s "$RUNNER_TEMP/korgis-llama-v1/v1.0.0-2d8a325/build-identity.json"
           echo 'Hosted Metal compile and CLI smoke PASS; no GGUF model executed.'
+
+  hosted-macos-metal-v111:
+    name: Compile pinned v1.1.1 Metal and verify lazy CLI
+    runs-on: macos-15
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile exact official v1.1.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          bash scripts/install_llama_cpp_v1_macos.sh --release v1.1.1 --root "$RUNNER_TEMP/korgis-llama-v1"
+          BINARY="$RUNNER_TEMP/korgis-llama-v1/v1.1.1-1579b02/bin/llama-server"
+          "$BINARY" --version
+          test -s "$RUNNER_TEMP/korgis-llama-v1/v1.1.1-1579b02/build-identity.json"
+          FIT="$RUNNER_TEMP/korgis-llama-v1/v1.1.1-1579b02/bin/llama-fit-params"
+          "$FIT" --version
+          "$FIT" --help 2>&1 | grep -- --fit-print
+          FULL="$RUNNER_TEMP/korgis-llama-v1/v1.1.1-1579b02/bin/korgis-fit-buffers"
+          "$FULL" --version
+          "$FULL" --help 2>&1 | grep -- --fit-print
+          echo "Native build/CLI only; no model executed."
+
+  hosted-qwen-cache-pread:
+    name: Compile experimental Qwen cache pread candidate (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ggml-org/llama.cpp
+          ref: 1579b02545274244eb159d204218d8dfab37baf0
+          path: upstream
+          persist-credentials: false
+          submodules: recursive
+      - name: Build isolated server and verify synthetic mmap and CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n scripts/build_qwen4_candidate.sh
+          bash scripts/build_qwen4_candidate.sh "$PWD/upstream" "$RUNNER_TEMP/qwen-candidate"
+      - name: Retain experimental Metal build (not release)
+        if: matrix.os == 'macos-15'
+        uses: actions/upload-artifact@v4
+        with:
+          name: qwen4-experimental-metal-${{ github.run_id }}
+          path: ${{ runner.temp }}/qwen-candidate
+          if-no-files-found: error
+          retention-days: 3

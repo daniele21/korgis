@@ -50,6 +50,9 @@ _FALLBACKS: dict[str, Any] = {
     "llama_server_kv_unified": True,
     "llama_server_gpu_layers": "auto",
     "llama_server_load_mode": "auto",
+    "llama_server_lazy_mode": None,
+    "llama_server_expert_placement": None,
+    "llama_server_repack_mode": None,
     "llama_server_fit": True,
     "llama_server_fit_target_mib": None,
     "llama_server_fit_ctx": None,
@@ -118,6 +121,9 @@ _ENV_MAP: dict[str, str] = {
     "llama_server_kv_unified": "LOCAL_LLM_SERVER_KV_UNIFIED",
     "llama_server_gpu_layers": "LOCAL_LLM_SERVER_GPU_LAYERS",
     "llama_server_load_mode": "LOCAL_LLM_SERVER_LOAD_MODE",
+    "llama_server_lazy_mode": "LOCAL_LLM_SERVER_LAZY_MODE",
+    "llama_server_expert_placement": "LOCAL_LLM_SERVER_EXPERT_PLACEMENT",
+    "llama_server_repack_mode": "LOCAL_LLM_SERVER_REPACK_MODE",
     "llama_server_fit": "LOCAL_LLM_SERVER_FIT",
     "llama_server_fit_target_mib": "LOCAL_LLM_SERVER_FIT_TARGET_MIB",
     "llama_server_fit_ctx": "LOCAL_LLM_SERVER_FIT_CTX",
@@ -299,6 +305,19 @@ def build_config(
     cfg["download_url"] = download_url
     cfg["models_dir"] = models_dir
     cfg["backend"] = backend
+    lazy_mode = cfg["llama_server_lazy_mode"]
+    if lazy_mode is not None:
+        if backend != "llama_server":
+            raise ValueError("lazy tensor loading requires the llama_server backend")
+        if lazy_mode not in ("on", "auto", "off"):
+            raise ValueError("llama_server_lazy_mode must be on, auto, or off")
+    expert_placement = cfg["llama_server_expert_placement"]
+    if expert_placement is not None:
+        if backend != "llama_server" or expert_placement not in ("auto", "cpu"):
+            raise ValueError("expert placement requires llama_server and auto or cpu")
+    repack_mode = cfg["llama_server_repack_mode"]
+    if repack_mode is not None and (backend != "llama_server" or repack_mode not in ("on", "off")):
+        raise ValueError("llama_server_repack_mode requires llama_server and on or off")
     if cfg["llama_server_moe_stream_cache_gib"] is not None and backend != "llama_server":
         raise ValueError("MoE expert streaming requires the llama_server backend")
     if (cfg["llama_server_moe_stream_io_threads"] is not None

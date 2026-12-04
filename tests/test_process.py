@@ -83,3 +83,26 @@ def test_managed_process_signals_the_process_group_on_posix(monkeypatch):
 
     assert signals
     assert signals[0][0] == 1234
+
+
+def test_observation_uses_backend_child_not_macos_watchdog(monkeypatch):
+    process = ManagedProcess(["fake"], name="fake", logger=logging.getLogger("test"),
+                             guard_parent_death=True)
+    fake = _Process()
+    fake.pid = 42
+    process.process = fake
+    monkeypatch.setattr("local_llm_server.process.read_single_direct_child", lambda pid: pid + 1)
+    assert process.backend_pid() == 43
+    monkeypatch.setattr("local_llm_server.process.read_single_direct_child", lambda _: None)
+    assert process.backend_pid() is None
+    fake.return_code = 0
+    assert process.backend_pid() is None
+
+
+def test_observation_uses_direct_owned_process_without_watchdog():
+    process = ManagedProcess(["fake"], name="fake", logger=logging.getLogger("test"),
+                             guard_parent_death=False)
+    fake = _Process()
+    fake.pid = 42
+    process.process = fake
+    assert process.backend_pid() == 42
