@@ -34,7 +34,10 @@ _BIN = "korgis-qwen4-allocation-replay"
 # Owner-approved, isolated diagnostic only. Never selected by serving composition.
 _WARNING_FLOOR = 4*1024**3
 _WARNING_PAGING_CAP = 128*_MIB
-_WARNING_COMPRESSOR_CAP = 512*_MIB
+_SETTLE_SAMPLES = 6
+_SETTLE_COMPRESSOR_GROWTH = 64*_MIB
+_SETTLE_AVAILABLE_LOSS = 128*_MIB
+_SETTLE_PAGING_GROWTH = _MIB
 _WARNING_COUNTERS = ("pageouts_bytes", "swapouts_bytes")
 _WARNING_FIELDS = ("available_memory_bytes", "total_memory_bytes", "swap_used_bytes",
                    "compressor_physical_bytes", "compressor_logical_bytes", *_WARNING_COUNTERS)
@@ -88,8 +91,33 @@ def require_warning_host(current: dict, baseline: dict, previous: dict, reserve:
     if (current["swap_used_bytes"] > baseline["swap_used_bytes"]+_WARNING_PAGING_CAP
             or any(current[k] > baseline[k]+_WARNING_PAGING_CAP for k in _WARNING_COUNTERS)):
         raise ValueError("warning_replay_paging_growth")
-    if current["compressor_physical_bytes"] > baseline["compressor_physical_bytes"]+_WARNING_COMPRESSOR_CAP:
-        raise ValueError("warning_replay_compressor_growth")
+
+
+def settle_warning_stage(observe, *, sleep=time.sleep) -> dict:
+    """Hold allocations; require a stable three-sample tail within six samples.
+
+    observe() continues to enforce hard guards and the child footprint limit.
+    Compression is an observed recovery mechanism, not additional capacity.
+    """
+    samples = []
+    for index in range(_SETTLE_SAMPLES):
+        if index:
+            sleep(1)
+        samples.append(observe())
+        if len(samples) < 3:
+            continue
+        tail = samples[-3:]
+        first = tail[0]
+        compressor_growth = max(r["compressor_physical_bytes"] for r in tail)-first["compressor_physical_bytes"]
+        available_loss = first["available_memory_bytes"]-min(r["available_memory_bytes"] for r in tail)
+        paging_growth = max(tail[-1][k]-first[k] for k in _WARNING_COUNTERS)
+        swap_growth = max(r["swap_used_bytes"] for r in tail)-first["swap_used_bytes"]
+        if (compressor_growth <= _SETTLE_COMPRESSOR_GROWTH
+                and available_loss <= _SETTLE_AVAILABLE_LOSS
+                and paging_growth <= _SETTLE_PAGING_GROWTH
+                and swap_growth <= _SETTLE_PAGING_GROWTH):
+            return {"stable": True, "samples": samples}
+    return {"stable": False, "samples": samples}
 
 
 def warning_preflight(window: dict, reserve: int) -> dict:
@@ -118,6 +146,8 @@ def warning_preflight(window: dict, reserve: int) -> dict:
             raise ValueError("warning_replay_preexisting_paging")
         if baseline["available_memory_bytes"]-min(r["available_memory_bytes"] for r in samples) > 512*_MIB:
             raise ValueError("warning_replay_unstable_baseline")
+        if max(r["compressor_physical_bytes"] for r in samples)-baseline["compressor_physical_bytes"] > 128*_MIB:
+            raise ValueError("warning_replay_unstable_baseline_compression")
         result.update(eligible=True, reason="bounded_warning_trial_eligible")
     except (ValueError, KeyError, TypeError) as exc:
         result["reason"] = str(exc) if re.fullmatch(r"[a-z0-9_]+", str(exc)) else "invalid_window"
@@ -212,7 +242,14 @@ class Channel:
         return value
 
 
-def run_protocol(channel, manager, *, report: dict, observe, permit) -> None:
+def run_protocol(channel, manager, *, report: dict, observe, permit, settle=None) -> None:
+    def stabilize(stage):
+        if settle is not None:
+            result = settle(observe)
+            report.setdefault("stabilization", []).append({"stage": stage, **result})
+            if not result["stable"]:
+                raise ValueError("warning_replay_stage_not_stable")
+
     plan = channel.receive()
     steps = plan_steps(plan)
     report["plan"] = plan
@@ -220,6 +257,7 @@ def run_protocol(channel, manager, *, report: dict, observe, permit) -> None:
     if decision.decision is not AdmissionDecision.ADMIT:
         report["admission_refusal"] = decision.reason
         raise ValueError("metadata_commit_refused")
+    stabilize("metadata")
     channel.send("begin")
     held = 0
     allowance = _METADATA_ALLOWANCE
@@ -244,6 +282,7 @@ def run_protocol(channel, manager, *, report: dict, observe, permit) -> None:
         if decision.decision is not AdmissionDecision.ADMIT:
             report["admission_refusal"] = decision.reason
             raise ValueError("buffer_commit_refused")
+        stabilize(sequence)
     final = channel.receive()
     validate_phase(final, "held", len(steps), held, held, allowance)
     report["held"] = final
@@ -362,7 +401,8 @@ def execute(binary: Path, path: Path, *, observer, manager, reserve: int,
                     bufsize=0) as child:
                 channel = Channel(child, observe)
                 try:
-                    run_protocol(channel, manager, report=report, observe=observe, permit=permit)
+                    run_protocol(channel, manager, report=report, observe=observe, permit=permit,
+                                 settle=settle_warning_stage if warning_trial else None)
                     if child.wait(timeout=5) != 0:
                         raise ValueError("replay_child_failed")
                     report["status"] = "observed"
@@ -413,7 +453,8 @@ def probe(root: Path, *, source: str, tree: str, digest: str, warning_trial: boo
               "model_manifest_sha256": None, "model_loaded": False, "inference_exercised": False,
               "load_authorized": False, "resident_discount_applied": False,
               "physical_upper_bound": None, "observation": None, "shadow_preflight": None,
-              "warning_trial": warning_trial, "warning_preflight": None}
+              "warning_trial": warning_trial, "warning_preflight": None,
+              "warning_stabilization_enabled": warning_trial}
     try:
         if platform.system() != "Darwin" or platform.machine() != "arm64":
             raise ValueError("apple_silicon_required")

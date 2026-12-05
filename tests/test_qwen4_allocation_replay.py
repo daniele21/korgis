@@ -143,7 +143,6 @@ def test_warning_mode_permits_stable_warning_and_existing_swap():
     ({"swap_used_bytes":10*1024**3}, "warning_replay_paging_growth"),
     ({"pageouts_bytes":300*replay._MIB}, "warning_replay_paging_growth"),
     ({"swapouts_bytes":199*replay._MIB}, "warning_replay_counter_reset"),
-    ({"compressor_physical_bytes":11*1024**3}, "warning_replay_compressor_growth"),
 ])
 def test_warning_mode_retains_hard_stops(changes,reason):
     host = warning_host()
@@ -184,3 +183,50 @@ def test_warning_preflight_accepts_stable_window_and_refuses_active_paging():
     rows[2]["pageouts_bytes"] += 16384
     result = replay.warning_preflight({"samples":rows}, replay._WARNING_FLOOR)
     assert not result["eligible"] and result["reason"] == "warning_replay_preexisting_paging"
+
+
+def test_warning_compression_growth_is_observed_not_automatic_refusal():
+    host = warning_host()
+    replay.require_warning_host(host | {"compressor_physical_bytes":11*1024**3},
+                                host, host, replay._WARNING_FLOOR)
+
+
+def test_stage_stabilizes_after_initial_compression():
+    host = warning_host()
+    mib = replay._MIB
+    values = [0, 400, 600, 610, 612]
+    observe = Mock(side_effect=[host | {"compressor_physical_bytes":host["compressor_physical_bytes"]+n*mib}
+                                for n in values])
+    sleep = Mock()
+    result = replay.settle_warning_stage(observe, sleep=sleep)
+    assert result["stable"]
+    assert len(result["samples"]) == 5
+    assert sleep.call_count == 4
+
+
+def test_sustained_compression_defers_next_grant():
+    host = warning_host()
+    observe = Mock(side_effect=[host | {"compressor_physical_bytes":host["compressor_physical_bytes"]+i*100*replay._MIB}
+                                for i in range(replay._SETTLE_SAMPLES)])
+    result = replay.settle_warning_stage(observe, sleep=Mock())
+    assert not result["stable"]
+    assert len(result["samples"]) == replay._SETTLE_SAMPLES
+
+
+def test_unstable_metadata_prevents_begin():
+    manager, channel = Mock(), Mock()
+    manager.commit.return_value = SimpleNamespace(decision=AdmissionDecision.ADMIT)
+    channel.receive.return_value = plan()
+    report = {}
+    with pytest.raises(ValueError, match="warning_replay_stage_not_stable"):
+        replay.run_protocol(channel, manager, report=report, observe=Mock(), permit=Mock(),
+                            settle=lambda observe: {"stable":False,"samples":[]})
+    channel.send.assert_not_called()
+    manager.reserve.assert_not_called()
+    assert report["stabilization"][0]["stage"] == "metadata"
+
+
+def test_settle_does_not_swallow_guard_failure():
+    observe = Mock(side_effect=ValueError("warning_replay_critical_pressure"))
+    with pytest.raises(ValueError, match="warning_replay_critical_pressure"):
+        replay.settle_warning_stage(observe, sleep=Mock())
