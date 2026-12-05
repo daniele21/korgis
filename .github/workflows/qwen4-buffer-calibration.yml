@@ -1,0 +1,134 @@
+name: Qwen4 native buffer calibration
+on:
+  pull_request:
+    paths:
+      - "scripts/native/qwen4_buffer_calibration.cpp"
+      - ".github/workflows/qwen4-buffer-calibration.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: qwen4-buffer-calibration-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  calibrate:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ggml-org/llama.cpp
+          ref: 1579b02545274244eb159d204218d8dfab37baf0
+          path: upstream
+          persist-credentials: false
+      - name: Build isolated calibration against pinned GGML allocator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C upstream rev-parse HEAD)" = "1579b02545274244eb159d204218d8dfab37baf0"
+          cp scripts/native/qwen4_buffer_calibration.cpp upstream/src/korgis-qwen4-buffer-calibration.cpp
+          cp scripts/native/{expert_range_reader,selected_row_reader,expert_read_pipeline}.h upstream/src/
+          cat >> upstream/src/CMakeLists.txt <<'CMAKE'
+
+          add_executable(korgis-qwen4-buffer-calibration korgis-qwen4-buffer-calibration.cpp)
+          target_link_libraries(korgis-qwen4-buffer-calibration PRIVATE llama)
+          target_compile_features(korgis-qwen4-buffer-calibration PRIVATE cxx_std_17)
+          CMAKE
+          flags=(-DGGML_NATIVE=OFF -DGGML_METAL=OFF)
+          if [[ "$(uname -s)" == Darwin ]]; then
+            test "$(uname -m)" = arm64
+            flags=(-DGGML_NATIVE=OFF -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON)
+          fi
+          cmake -S upstream -B "$RUNNER_TEMP/qwen4-buffer-build" -DCMAKE_BUILD_TYPE=Release \
+            -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_IS_DEV=OFF \
+            -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DBUILD_SHARED_LIBS=OFF "${flags[@]}"
+          cmake --build "$RUNNER_TEMP/qwen4-buffer-build" --target korgis-qwen4-buffer-calibration --parallel 3
+      - name: Verify fixed synthetic allocation and release protocol
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/qwen4-buffer-build/bin/korgis-qwen4-buffer-calibration"
+          test -x "$bin"
+          if "$bin" cpu 33; then exit 1; fi
+          if "$bin" cpu 0; then exit 1; fi
+          if "$bin" cpu 257; then exit 1; fi
+          mkdir "$RUNNER_TEMP/qwen4-buffer-evidence"
+          backends=(cpu)
+          if [[ "$(uname -s)" == Darwin ]]; then backends+=(metal); fi
+          for backend in "${backends[@]}"; do
+            for mib in 8 32 128 256; do
+              report="$RUNNER_TEMP/qwen4-buffer-evidence/$backend-$mib.json"
+              "$bin" "$backend" "$mib" > "$report"
+              jq -e --arg b "$backend" --argjson n "$((mib*1048576))" '
+                .schema == "korgis-native-buffer-calibration-v1" and .backend == $b and
+                .requested_bytes == $n and .backend_buffer_bytes >= $n and
+                .backend_buffer_bytes <= ($n+65536) and .copy_verified == true and
+                .model_loaded == false and .inference_exercised == false and
+                .load_authorized == false and .physical_upper_bound == null
+              ' "$report" >/dev/null
+              cat "$report"
+            done
+          done
+      - name: Check selected payload upload and byte equivalence on bounded fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, platform, subprocess, tempfile
+          from pathlib import Path
+          binary = Path(os.environ["RUNNER_TEMP"]) / "qwen4-buffer-build/bin/korgis-qwen4-buffer-calibration"
+          evidence = Path(os.environ["RUNNER_TEMP"]) / "qwen4-buffer-evidence"
+          with tempfile.TemporaryFile() as fixture:
+              fixture.write(bytes((i*13+i//4096)%251 for i in range(16384)))
+              fixture.flush()
+              fd = fixture.fileno()
+              for backend in (["cpu", "metal"] if platform.system() == "Darwin" else ["cpu"]):
+                  for component, span, expected in (("static",4096,4096),("ple",16384,8192),("experts",16384,8192)):
+                      args = [str(binary),backend,component,str(fd),"0",str(span),"4096"]
+                      result = subprocess.run(args, pass_fds=(fd,), capture_output=True, text=True, timeout=30, check=True)
+                      report = json.loads(result.stdout)
+                      assert report["schema"] == "korgis-native-payload-calibration-v1"
+                      assert report["component"] == component and report["requested_bytes"] == expected
+                      assert report["copy_verified"] is True and report["load_authorized"] is False
+                      assert report["physical_upper_bound"] is None and report["model_loaded"] is False
+                      (evidence / f"{backend}-{component}.json").write_text(result.stdout)
+                      print(result.stdout.strip())
+                  bad = subprocess.run([str(binary),backend,"experts",str(fd),"0","16384","0"],
+                      pass_fds=(fd,), capture_output=True, timeout=30)
+                  assert bad.returncode != 0
+          PY
+      - name: Retain synthetic diagnostics
+        uses: actions/upload-artifact@v4
+        with:
+          name: qwen4-buffer-calibration-${{ matrix.os }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/qwen4-buffer-evidence/*.json
+          retention-days: 7
+      - name: Package exact calibration executable for separate reviewed Mac qualification
+        if: matrix.os == 'macos-15'
+        shell: bash
+        run: |
+          set -euo pipefail
+          dest="$RUNNER_TEMP/qwen4-calibration-candidate"
+          mkdir "$dest"
+          cp "$RUNNER_TEMP/qwen4-buffer-build/bin/korgis-qwen4-buffer-calibration" "$dest/"
+          sha="$(shasum -a 256 "$dest/korgis-qwen4-buffer-calibration" | awk '{print $1}')"
+          jq -n --arg source "$(git rev-parse HEAD)" --arg tree "$(git rev-parse HEAD^{tree})" \
+            --arg upstream "$(git -C upstream rev-parse HEAD)" --arg sha "$sha" \
+            '{schema:"korgis-native-buffer-calibration-artifact-v1",korgis_checkout_commit:$source,korgis_checkout_tree:$tree,upstream_commit:$upstream,binary_sha256:$sha,backend:"metal",allowed_mib:[8,32,128,256],payload_modes:["static","ple","experts"],model_loaded:false,inference_exercised:false,load_authorized:false}' \
+            > "$dest/identity.json"
+          cat "$dest/identity.json"
+      - name: Retain pinned Mac calibration candidate
+        if: matrix.os == 'macos-15'
+        uses: actions/upload-artifact@v4
+        with:
+          name: qwen4-buffer-calibration-candidate-${{ github.run_id }}
+          path: ${{ runner.temp }}/qwen4-calibration-candidate/
+          retention-days: 7
+          if-no-files-found: error

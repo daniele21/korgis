@@ -11,11 +11,29 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 
+def validate_v111_cache_config(cfg: Mapping[str, Any]) -> None:
+    """Validate the experimental host-cache combination before CLI probing."""
+    cache_mib = cfg.get("llama_server_moe_cache_mib")
+    if cache_mib is None and cfg.get("llama_server_moe_cache_cpu_share") is None:
+        return
+    # Narrow, explicit v1.1.1 experiment only. Unlike SSD streaming,
+    # the GPU cache is additive over host-mapped experts. Do not select
+    # CPU repacked weights whose non-host layout may disable the cache.
+    if (cfg.get("llama_server_lazy_mode") not in ("on", "auto")
+            or cfg.get("llama_server_load_mode") != "mmap"
+            or cfg.get("llama_server_expert_placement") != "cpu"
+            or cfg.get("llama_server_repack_mode") != "off"):
+        raise ValueError("v1.1.1 MoE cache requires CPU experts, mmap, lazy on/auto and repack off")
+    if type(cache_mib) is not int or cache_mib not in (1024, 2048):
+        raise ValueError("v1.1.1 experimental MoE cache budget must be 1024 or 2048 MiB")
+
+
 def build_v1_option_args(
     cfg: Mapping[str, Any],
     *,
     exact_v1_release: bool,
     binary: Path | str,
+    exact_v111_release: bool = False,
     help_runner: Callable[[str], str] | None = None,
 ) -> list[str]:
     """Reject unsupported/unsafe v1 options before spawning llama-server."""
@@ -28,7 +46,9 @@ def build_v1_option_args(
     if cache_mib is None and cpu_share is None and not fp8:
         return []
     if not exact_v1_release:
-        raise ValueError("llama.cpp v1 features require an attributable v1.0.0 llama-server")
+        if not exact_v111_release or fp8:
+            raise ValueError("llama.cpp v1 FP8/cache features require an attributable v1.0.0 or supported v1.1.1 llama-server")
+        validate_v111_cache_config(cfg)
 
     if cache_mib is not None and cfg.get("llama_server_moe_stream_cache_gib") is not None:
         raise ValueError("v1 MoE host cache cannot be combined with experimental SSD streaming")
