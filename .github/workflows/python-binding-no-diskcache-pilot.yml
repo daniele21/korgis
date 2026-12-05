@@ -69,7 +69,26 @@ jobs:
           (cd "$RUNNER_TEMP" && "$PY" -c 'from local_llm_server.engine import LlamaCppEngine; from importlib.metadata import version; print("PACKAGED_KORGIS_BINDING", version("local-llm-server"), version("llama-cpp-python"))')
           (cd "$RUNNER_TEMP" && "$RUNNER_TEMP/korgis-binding-smoke/bin/local-llm" --help)
           "$PY" -m pip list --format=json > "$RUNNER_TEMP/korgis-binding-installed.json"
-          "$PY" -c 'import json,sys; from pathlib import Path; p=json.loads(Path(sys.argv[1]).read_text()); assert not any(x["name"].lower()=="diskcache" for x in p); assert any(x["name"].lower()=="llama-cpp-python" and x["version"]=="0.3.36+korgis.nodiskcache1" for x in p)' "$RUNNER_TEMP/korgis-binding-installed.json"
+          "$PY" - "$RUNNER_TEMP/korgis-binding-installed.json" <<'PY'
+          import json
+          import re
+          import sys
+          from pathlib import Path
+          inventory = json.loads(Path(sys.argv[1]).read_text())
+          def canonical(name):
+              return re.sub(r"[-_.]+", "-", name).lower()
+          packages = {}
+          for row in inventory:
+              key = canonical(row["name"])
+              if key in packages:
+                  raise RuntimeError("duplicate canonical distribution: " + key)
+              packages[key] = row["version"]
+          if "diskcache" in packages:
+              raise RuntimeError("vulnerable diskcache is installed")
+          if packages.get("llama-cpp-python") != "0.3.36+korgis.nodiskcache1":
+              raise RuntimeError("unexpected installed binding version: " + str(packages.get("llama-cpp-python")))
+          print("PASS: canonical package inventory and exact patched binding")
+          PY
       - name: Audit the installed pilot environment without exceptions (not the production lock)
         shell: bash
         run: |
