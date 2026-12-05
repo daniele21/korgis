@@ -50,6 +50,17 @@ class ResourceValue:
 
 
 @dataclass(frozen=True, slots=True)
+class NativeMemoryEvidence:
+    """Optional platform evidence; page categories overlap, never sum them."""
+
+    pressure_level: ResourceValue = field(default_factory=lambda: ResourceValue.unavailable("level"))
+    compressor_physical_bytes: ResourceValue = field(default_factory=lambda: ResourceValue.unavailable("bytes"))
+    compressor_logical_bytes: ResourceValue = field(default_factory=lambda: ResourceValue.unavailable("bytes"))
+    pageouts_bytes: ResourceValue = field(default_factory=lambda: ResourceValue.unavailable("bytes"))
+    swapouts_bytes: ResourceValue = field(default_factory=lambda: ResourceValue.unavailable("bytes"))
+
+
+@dataclass(frozen=True, slots=True)
 class SystemResourceSnapshot:
     captured_at_monotonic: float
     platform: str
@@ -59,6 +70,7 @@ class SystemResourceSnapshot:
     accelerator_memory_bytes: ResourceValue = field(default_factory=lambda: ResourceValue.unavailable("bytes"))
     thermal_pressure: ResourceValue = field(default_factory=lambda: ResourceValue.unavailable("level"))
     swap_used_bytes: ResourceValue = field(default_factory=lambda: ResourceValue.unavailable("bytes"))
+    native_memory: NativeMemoryEvidence = field(default_factory=NativeMemoryEvidence)
 
 
 @dataclass(frozen=True, slots=True)

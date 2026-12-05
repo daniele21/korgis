@@ -1,0 +1,70 @@
+# Qwen4 lazy tensor pilot
+
+Status: active
+Last reviewed: 2026-12-05
+Owner: GGUF artifact identity, llama-server adapter and resource admission
+Read when: qualifying Qwen4 text-only lazy loading or multi-shard artifacts
+
+## Outcome and boundaries
+
+Allow the operator to qualify their already-local Qwen4 35B A3B text GGUF
+without downloading it again, loading the projector, changing the default
+runtime or bypassing admission. Separate serialized bytes, candidate lazy
+tensors and actual RAM. Exact official v1.1.1 source
+`1579b02545274244eb159d204218d8dfab37baf0` supports qwen4exp and
+per-layer token embedding lazy reads. It is not the July experimental
+expert-streaming fork. No combined mode or memory discount is qualified.
+
+## Work graph
+
+| ID | Outcome | Owner | Depends on | Parallel | State |
+| --- | --- | --- | --- | --- | --- |
+| Q4-1 | Exact official release, Metal install and explicit lazy policy | llama-server adapter / installer / CI | pinned source | yes | ACTIVE |
+| Q4-2 | All-shard inventory, identity and conservative accounting | GGUF metadata / artifact owner | local artifact | yes | DONE |
+| Q4-3 | Text-only bounded target-Mac qualification | device evidence / managed lifecycle | Q4-1, Q4-2 | no | BLOCKED |
+| Q4-4 | Evidence-bound lazy resident envelope | memory_envelope / resource owner | Q4-3 | no | BLOCKED |
+| Q4-5a | Exact shard ranges and isolated bounded positional reader | GGUF metadata / native prototype / fixtures | Q4-2 | yes | PHYSICAL PRIMITIVE PASS |
+| Q4-5b | Port explicit I/O to v1.1.1 cache/graph, preserving PLE | native backend | Q4-5a | yes | ACTIVE |
+| Q4-5c | Qualify bounded cache, staging and managed admission | native backend / resource owner | Q4-5b, Q4-4 | no | BLOCKED |
+| Q4-5d | Overlap GPU/I/O, improve prefill and cache policy | native backend | Q4-5c | no | BLOCKED |
+
+## Acceptance and checkpoint
+
+PRODUCT_FEATURE / INTEGRATION candidate; selector owns validation profile.
+Artifact [#299](https://github.com/daniele21/korgis/pull/299) integrated
+at `65ee169`; backend [#298](https://github.com/daniele21/korgis/pull/298)
+converges on that base. Operator metadata-only inventory: 912 tensors,
+35,184,587,040 disk bytes, 11,520,258,048 PLE bytes,
+20,703,084,544 routed bytes. Initial inventory was metadata-only; subsequent verified manifest and exploratory inference are recorded below. Exact-head
+automated gates required; no release promotion. FULL currently blocked
+by expired diskcache exception #286. Upstream lazy auto threshold is
+strictly greater than 4 GiB; Korgis explicit v1.1.1 defaults to off,
+requires mmap for on/auto and rejects native env overrides and explicit SSD
+expert streaming. Native cache experiment conditions are below; v1.0.0 unchanged.
+Text-only, explicit non-default registry entry; no projector or old fork.
+Real Mac: reviewed binary, verified all-shard receipt, public identity,
+headroom, matched context, single runtime, pressure/swap/TTFT/decode and
+cleanup. Safe refusal is valid. MCB owns external evaluation.
+
+
+## Earlier evidence and policy
+
+[Earlier official fit, placement and functional baseline](../qwen4-native-buffer-calibration.md#earlier-fit-and-placement-evidence) retains detailed evidence. Historical generation: 9.388 t/s, 64 tokens, 32.635 s load, host guard disabled, no swap baseline or valid peak. Functional only. No credit for lazy/mmap estimates. Use corrected backend child PID; do not compare watchdog-attributed values.
+
+## DwarfStar convergence
+
+[ds4 b3f5018](https://github.com/antirez/ds4/tree/b3f50180ec2c7324892be1f50bc83555ccb8d5e7): selected reads, bounded staging and overlap. Extend v1.1.1's existing shared cache banks; do not transplant the older fork's per-layer cache or global mmap disable. Preserve PLE/routing/scales/reduction; reject host fallback/CPU-share.
+Q4-5a: reader, PLE and CPU GGML PASS. Q4-5b: offsets/FDs, LRU banks, synced upload; distinct build identity. Strict: one device/sequence, no host fallback, bounded banks, cold routed ranges. `KORGIS_QWEN_ADAPTIVE_PREFILL=1` enables up to 32 tokens (default 8), limited by weakest bank before KV/graph allocation. `KORGIS_QWEN_FILE_ONLY=1`: metadata-only expert buffers, no payload load, unmap exclusive interiors, reject original graph weights. `KORGIS_QWEN_PLE_PREAD=1` gathers compact original-type PLE rows with existing scale; lazy mapping retained. Host staging/input each <=32 MiB. `KORGIS_QWEN_IO_PIPELINE=1`: coalesced reads, 1/2/4 workers (`KORGIS_QWEN_IO_WORKERS`), ordered uploads, <=64 MiB staging, I/O stats. Serial retained. No admission credit. Wave CPU oracle PASS. `KORGIS_QWEN_COMPACT_PREFILL=1` + adaptive: at most two waves, separate slot maps, same banks, sync before reuse, fail closed. Physical full graph pending. `KORGIS_QWEN_WAVE_LOOKAHEAD=1` + compact/pipeline: selected contiguous miss range, <=16 MiB within 64 MiB staging; pread during wave 0, join before upload, reuse bytes. no_alloc counts staging.
+
+## Candidate preflight
+
+[Physical smoke 47435956797](https://github.com/daniele21/local-runner-infra/actions/runs/47435956797): a5ee1a0 F32 routed PASS, CPU PLE PASS, cleanup PASS; full inference untested. Admission REJECT (33.77 GiB partial floor).
+
+[Mac fit 47441054682](https://github.com/daniele21/local-runner-infra/actions/runs/47441054682): 795603c, 3 no_alloc runs PASS; 1024/4096 ctx KV 92,372,992/171,016,192 B, compute 9,496,640/14,999,584 B; 1/2 GiB cache+staging 1,073,307,648/2,145,714,176 B. Metal recommended 26,800,603,136 B; swap unchanged. No physical bounds or discount.
+
+New opt-in `KORGIS_QWEN_PLE_FILE_ONLY=1` requires expert file-only + PLE pread; table metadata-only, original graph weights rejected. Candidate fit `--file-only` constructs compact graph without allocating payloads. Compare estimates on Mac; physical load still blocked.
+
+
+## Physical checkpoint — 2026-12-05
+
+Host ramp [47533207082](https://github.com/daniele21/local-runner-infra/actions/runs/47533207082): 2 GiB real static bytes, normal derived pressure, zero swap growth. Native suite [47534591059](https://github.com/daniele21/local-runner-infra/actions/runs/47534591059): seven PASS on physical Metal, including static, PLE and selected expert byte roundtrips. Full-model preview REJECT at 36,258,328,864 B partial floor. Exact identities, observations and limits are in [native calibration](../qwen4-native-buffer-calibration.md#physical-checkpoint--2026-12-05). No serving discount. Next: model-shaped simultaneous component allocations under ordinary incremental admission; then actual managed load if qualified. Q4-3/Q4-4/Q4-5c/Q4-5d blocked; #286 still blocks FULL.

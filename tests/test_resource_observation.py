@@ -55,6 +55,10 @@ def test_resource_observation_is_source_backed_and_privacy_safe(monkeypatch):
         lambda _pid: ResourceValue(3.5, measured, "seconds"),
     )
 
+    monkeypatch.setattr(resource_observation, "read_native_process_counters", lambda _pid: {
+        "process_physical_footprint_bytes": ResourceValue(1_500, measured, "bytes"),
+        "process_disk_read_bytes": ResourceValue(32, measured, "bytes"),
+    })
     payload = resource_observation.resource_observation_payload(
         _Manager(),
         observer=_Observer(),
@@ -71,11 +75,14 @@ def test_resource_observation_is_source_backed_and_privacy_safe(monkeypatch):
 
     assert payload["schema_version"] == "1"
     assert payload["system"]["total_memory_bytes"]["value"] == 16_000
+    assert payload["system"]["swap_used_bytes"] == {"value": None, "source": "unavailable", "unit": "bytes"}
     runtime = payload["runtimes"][0]
     assert runtime["runtime_key"] == "runtime-a"
     assert runtime["scope"] == "server_process"
     assert runtime["process_rss_bytes"]["value"] == 2_000
     assert runtime["process_cpu_seconds"]["value"] == 3.5
+    assert runtime["process_physical_footprint_bytes"]["value"] == 1500
+    assert runtime["process_disk_read_bytes"]["value"] == 32
     assert "pid" not in runtime
 
 
@@ -114,3 +121,30 @@ def test_storage_observation_failure_is_unavailable_not_fake_zero(monkeypatch, t
     observed = resource_observation.model_storage_volume_available_bytes(source)
     assert observed == {"value": None, "source": "unavailable"}
     assert str(source) not in repr(observed)
+
+
+def test_owned_resource_observation_never_falls_back_to_watchdog(monkeypatch):
+    from types import SimpleNamespace
+
+    managed = SimpleNamespace(process=SimpleNamespace(pid=42), backend_pid=lambda: 43)
+    engine = SimpleNamespace(backend="llama_server", execution_isolation="subprocess",
+                             process=managed)
+    runtime = _Runtime(engine=engine)
+    manager = SimpleNamespace(list=lambda: [runtime])
+    seen = []
+    measured = ResourceValueSource.MEASURED
+    monkeypatch.setattr(resource_observation, "read_process_rss",
+                        lambda pid: (seen.append(pid) or ResourceValue(100, measured, "bytes")))
+    monkeypatch.setattr(resource_observation, "read_process_cpu_seconds",
+                        lambda pid: ResourceValue(1, measured, "seconds"))
+    monkeypatch.setattr(resource_observation, "read_native_process_counters",
+                        lambda pid: {"process_physical_footprint_bytes": ResourceValue(200, measured, "bytes")})
+    data = resource_observation.resource_observation_payload(manager, observer=_Observer())
+    assert seen == [43]
+    assert data["runtimes"][0]["scope"] == "owned_backend_process"
+    assert data["runtimes"][0]["process_physical_footprint_bytes"]["value"] == 200
+    managed.backend_pid = lambda: None
+    data = resource_observation.resource_observation_payload(manager, observer=_Observer())
+    assert seen == [43]
+    assert data["runtimes"][0]["scope"] == "unavailable"
+    assert data["runtimes"][0]["process_rss_bytes"]["value"] is None

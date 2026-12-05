@@ -556,3 +556,50 @@ digest; `verify-artifact` persists a complete receipt for registered numbered
 GGUFs. Any changed shard invalidates it. A first-file SHA cannot certify the
 complete model. The experimental OLMoE streaming preflight remains
 single-file only. No projector is implicitly loaded or included.
+
+### Official llama.cpp v1.1.1 lazy tensor loading
+
+Use the existing pinned Metal installer with `--release v1.1.1` and
+select its versioned binary explicitly. `LOCAL_LLM_SERVER_LAZY_MODE`
+(on/auto/off) requires that exact release; unset maps to off on v1.1.1.
+On/auto requires `LOCAL_LLM_SERVER_LOAD_MODE=mmap`; never combine with
+experimental explicit SSD MoE streaming. A bounded native host-expert cache
+experiment is available only under the conditions below. This does not reduce
+resource accounting or enable Qwen4 automatically. See the Qwen4 pilot
+workstream for remaining multi-shard and physical-device gates.
+
+
+The v1.1.1 installer also produces a pinned `llama-fit-params` diagnostic.
+After registering/verifying the local Qwen4 bundle (see pilot workstream),
+run `python -m local_llm_server.qwen4_fit_probe --model-path FIRST_SHARD
+--install-dir INSTALLATION_DIRECTORY --ctx-size 1024`. This reads a
+current verified receipt, checks the tool digest and host pressure, and
+reports the official no-alloc model/context/compute estimates per device.
+It does not load an inference server or authorize admission. Context 8192
+is a separate estimate for MCB. Existing installations are never overwritten.
+
+
+For the attributed v1.1.1 lazy pilot, `LOCAL_LLM_SERVER_EXPERT_PLACEMENT`
+accepts `auto` (normal native placement) or experimental `cpu`
+(`--cpu-moe`, requires explicit mmap and lazy on/auto).
+The resolved setting is included in runtime identity; native CPU-MoE
+and tensor-override environment variables are rejected to prevent
+unrecorded placement. It is not expert SSD streaming or a memory
+discount. Admission continues to count the complete artifact.
+
+
+For v1.1.1 only, `LOCAL_LLM_SERVER_REPACK_MODE=off` requests native
+`--no-repack`, and `on` requests `--repack`. Unset preserves the existing
+native default. Repacking can use extra CPU buffer layouts rather than
+ordinary host-mapped weights; disabling it may avoid copies, but CPU speed
+and memory residency must be measured. The setting is fingerprinted.
+
+An explicitly selected v1.1.1 CPU expert configuration with mmap,
+lazy on/auto and repack off may request `LOCAL_LLM_SERVER_MOE_CACHE_MIB=1024`
+or `2048` and optional `LOCAL_LLM_SERVER_MOE_CACHE_CPU_SHARE=0.0..1.0`.
+No default changes. The cache is additive to full artifact accounting,
+not a bounded SSD read cache or a resident discount. Native cache flags,
+repack and host-buffer overrides and cache trace environment variables
+are rejected rather than silently altering runtime identity. Native
+cache allocation/activation and throughput remain unqualified; inspect
+actual allocation logs and cache statistics. FP8 remains v1.0.0-only.

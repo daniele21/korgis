@@ -1,0 +1,105 @@
+name: Qwen4 guarded actual loader
+on:
+  pull_request:
+    paths:
+      - scripts/native/qwen4_guarded_loader.*
+      - scripts/prepare_qwen4_guarded_loader.py
+      - .github/workflows/qwen4-guarded-loader.yml
+      - scripts/apply_qwen4_cache_pread_candidate.sh
+      - scripts/native/qwen4_*.patch
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: qwen4-guarded-loader-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ggml-org/llama.cpp
+          ref: 1579b02545274244eb159d204218d8dfab37baf0
+          path: upstream
+          persist-credentials: false
+      - name: Build isolated actual loader with guarded allocator
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/apply_qwen4_cache_pread_candidate.sh "$PWD/upstream"
+          python3 scripts/prepare_qwen4_guarded_loader.py "$PWD/upstream"
+          cat >> upstream/src/CMakeLists.txt <<'CMAKE'
+
+          add_executable(korgis-qwen4-guarded-loader korgis-qwen4-guarded-loader.cpp)
+          target_link_libraries(korgis-qwen4-guarded-loader PRIVATE llama-common llama)
+          target_compile_features(korgis-qwen4-guarded-loader PRIVATE cxx_std_17)
+          CMAKE
+          flags=(-DGGML_NATIVE=OFF -DGGML_METAL=OFF)
+          if [[ "$(uname -s)" == Darwin ]]; then
+            test "$(uname -m)" = arm64
+            flags=(-DGGML_NATIVE=OFF -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON)
+          fi
+          cmake -S upstream -B "$RUNNER_TEMP/qwen4-loader-build" -DCMAKE_BUILD_TYPE=Release \
+            -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_IS_DEV=OFF \
+            -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DBUILD_SHARED_LIBS=OFF "${flags[@]}"
+          cmake --build "$RUNNER_TEMP/qwen4-loader-build" --target korgis-qwen4-guarded-loader --parallel 3
+      - name: Verify native allocator grants, refusal and release on CPU fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, subprocess
+          from pathlib import Path
+          binary = Path(os.environ["RUNNER_TEMP"]) / "qwen4-loader-build/bin/korgis-qwen4-guarded-loader"
+          def run(commands, check=False):
+              return subprocess.run([str(binary),"--fixture"], input=commands, capture_output=True,
+                                    text=True, timeout=30, check=check)
+          ok = run("begin\nadmit 1\ncontinue 1\ncontinue fixture_ready\ncontinue released\n", True)
+          events = [json.loads(x) for x in ok.stdout.splitlines()]
+          assert [e["event"] for e in events] == ["request","allocated","fixture_ready","released"]
+          assert events[0] == {"event":"request","id":1,"kind":"buffer","bytes":8*1024**2}
+          assert events[1]["bytes"] == 8*1024**2 and events[-1]["model_bytes"] == 0
+          for commands, expected in (("begin\nstop\n",["request"]),
+                                     ("begin\nadmit 1\nstop\n",["request","allocated"])):
+              stopped = run(commands)
+              assert stopped.returncode != 0
+              assert [json.loads(x)["event"] for x in stopped.stdout.splitlines()] == expected
+          caps = subprocess.run([str(binary),"--cap-fixture"], input="begin\nadmit 1\nadmit 2\n",
+                                capture_output=True,text=True,timeout=30)
+          assert caps.returncode != 0
+          caps_events = [json.loads(x) for x in caps.stdout.splitlines()]
+          assert caps_events == [
+              {"event":"request","id":1,"kind":"mapping","bytes":1671168000},
+              {"event":"request","id":2,"kind":"mapping","bytes":2048*1024**2},
+              {"event":"native_refusal","reason":"allocation_cap","bytes":2048*1024**2}]
+          print("actual allocator grant/refusal fixture and cumulative cap PASS")
+          PY
+      - name: Package exact loader executable
+        if: matrix.os == 'macos-15'
+        shell: bash
+        run: |
+          set -euo pipefail
+          dest="$RUNNER_TEMP/qwen4-loader-candidate"
+          mkdir "$dest"
+          cp "$RUNNER_TEMP/qwen4-loader-build/bin/korgis-qwen4-guarded-loader" "$dest/"
+          sha="$(shasum -a 256 "$dest/korgis-qwen4-guarded-loader" | awk '{print $1}')"
+          jq -n --arg source "$(git rev-parse HEAD)" --arg tree "$(git rev-parse HEAD^{tree})" \
+            --arg sha "$sha" '{schema:"korgis-qwen4-guarded-loader-artifact-v2",single_cap_bytes:2147483648,payload_cap_bytes:5368709120,korgis_checkout_commit:$source,korgis_checkout_tree:$tree,upstream_commit:"1579b02545274244eb159d204218d8dfab37baf0",binary_sha256:$sha,scope:"isolated_actual_load_only",inference_exercised:false,serving_authorized:false}' > "$dest/identity.json"
+          cat "$dest/identity.json"
+      - name: Retain experimental loader
+        if: matrix.os == 'macos-15'
+        uses: actions/upload-artifact@v4
+        with:
+          name: qwen4-guarded-loader-${{ github.run_id }}
+          path: ${{ runner.temp }}/qwen4-loader-candidate/
+          retention-days: 7
+          if-no-files-found: error
