@@ -13,6 +13,7 @@ import re
 import stat
 import time
 from pathlib import Path
+from contextlib import ExitStack
 
 from .artifact_verification import ArtifactVerificationStore
 from .gguf_artifacts import gguf_shard_paths
@@ -22,13 +23,17 @@ from .qwen4_candidate_preflight import _MODEL_ID, candidate_identity
 from .qwen4_fit_probe import _host
 from .qwen4_gguf_inventory import _ROUTED, _TABLE, inventory
 from .resource_policy import ResourcePolicySettings
-from .resources_macos import MacOSResourceObserver
+from .resource_manager import AdmissionDecision, ReservationKind, ResourceManager
+from .resources_macos import (MacOSResourceObserver, _default_run_command,
+                              _parse_page_size, _parse_vm_stat_counters)
 from .resources_macos_native import read_native_process_counters
 
 _MIB = 1024**2
 _CAP = 8 * _MIB
 _CHUNK = _MIB
-_COMPONENTS = ("static_sample", "ple_rows", "routed_expert_sample")
+_COMPONENTS = ("static_sample", "ple_rows", "routed_expert_sample", "static_ramp")
+_RAMP_STAGES = (8 * _MIB, 32 * _MIB, 128 * _MIB, 256 * _MIB)
+_RAMP_CAP = _RAMP_STAGES[-1]
 _COUNTERS = ("process_physical_footprint_bytes", "process_counter_epoch",
              "process_pageins", "process_disk_read_bytes")
 
@@ -136,12 +141,121 @@ def read_sample(fd: int, offset: int, size: int, *, observe, reserve: int) -> di
             "physical_upper_bound": None}
 
 
+
+def _vm_breakdown() -> dict:
+    """Disjoint labels are not implied; page categories may overlap."""
+    raw = _default_run_command(("vm_stat",))
+    page_size = _parse_page_size(raw)
+    counters = _parse_vm_stat_counters(raw)
+    keys = ("Pages free", "Pages inactive", "Pages speculative",
+            "Pages purgeable", "File-backed pages", "Pages occupied by compressor",
+            "Pages stored in compressor", "Pageouts", "Swapouts")
+    if page_size is None:
+        raise ValueError("vm_page_size_unavailable")
+    return {"page_size_bytes": page_size,
+            "page_counts": {key: counters.get(key) for key in keys}}
+
+
+def _static_ranges(headers) -> tuple[tuple[int, int, int], ...]:
+    """Collect a capped prefix of actual static tensors, never PLE or experts."""
+    ranges = []
+    remaining = _RAMP_CAP
+    for i, header in enumerate(headers):
+        for tensor in header.tensors:
+            if tensor.name == _TABLE or _ROUTED.fullmatch(tensor.name):
+                continue
+            count = min(tensor.nbytes, remaining)
+            if count <= 0 or tensor.file_offset < 0 or tensor.file_offset + count > header.file_bytes:
+                raise ValueError("invalid_static_range")
+            ranges.append((i, tensor.file_offset, count))
+            remaining -= count
+            if remaining == 0:
+                return tuple(ranges)
+    raise ValueError("insufficient_static_payload_for_ramp")
+
+
+def read_static_ramp(ranges, descriptors, *, manager, observe, reserve: int) -> dict:
+    """Accumulate real weight bytes under ordinary incremental admission.
+
+    The private ledger is valid only on an exclusive experimental host.
+    No allocation of the full model, backend or GPU is performed here.
+    """
+    if not manager.host_protection_enabled or sum(n for _, _, n in ranges) != _RAMP_CAP:
+        raise ValueError("invalid_ramp_scope")
+    initial = observe()
+    report = {"before": initial, "stages": [], "after_release": None,
+              "payload_bytes_read": 0, "physical_upper_bound": None,
+              "stop_reason": "completed", "admission_refusal": None,
+              "ledger_empty": False}
+    held = []
+    reservations = []
+    started = time.monotonic()
+    index, used = 0, 0
+    try:
+        _guard(initial, initial, reserve)
+        for target in _RAMP_STAGES:
+            before = observe()
+            _guard(before, initial, reserve)
+            delta = target - report["payload_bytes_read"]
+            # Reserve an additional 8 MiB for bounded Python read overhead;
+            # ordinary manager applies its own host growth factor and reserve.
+            key = "static-ramp-" + str(target)
+            decision = manager.reserve(key, delta + _CAP, kind=ReservationKind.TRANSIENT)
+            if decision.decision is not AdmissionDecision.ADMIT:
+                report.update(stop_reason="admission_refused", admission_refusal=decision.reason)
+                break
+            reservations.append(key)
+            while report["payload_bytes_read"] < target:
+                if time.monotonic() - started > 60:
+                    raise ValueError("ramp_deadline_exceeded")
+                shard, offset, length = ranges[index]
+                count = min(_CAP, target - report["payload_bytes_read"], length - used)
+                if count <= 0:
+                    raise ValueError("invalid_ramp_cursor")
+                chunk = os.pread(descriptors[shard], count, offset + used)
+                if len(chunk) != count:
+                    raise ValueError("sample_short_read")
+                held.append(chunk)
+                del chunk
+                used += count
+                report["payload_bytes_read"] += count
+                if used == length:
+                    index, used = index + 1, 0
+                sample = observe()
+                _guard(sample, initial, reserve)
+            decision = manager.commit(key)
+            report["stages"].append({"held_payload_bytes": target, "before": before,
+                                     "after": sample, "commit_decision": decision.decision.value})
+            if decision.decision is not AdmissionDecision.ADMIT:
+                report.update(stop_reason="commit_refused", admission_refusal=decision.reason)
+                break
+    except (ValueError, OSError, MemoryError) as exc:
+        reason = str(exc) if isinstance(exc, ValueError) else "ramp_io_or_memory_failure"
+        report["stop_reason"] = reason if re.fullmatch(r"[a-z0-9_]+", reason) else "ramp_failed"
+    finally:
+        held.clear()
+        for key in reversed(reservations):
+            manager.release(key)
+        report["ledger_empty"] = not manager.snapshot()
+        try:
+            after = observe()
+            report["after_release"] = after
+            _guard(after, initial, reserve)
+        except (ValueError, OSError, MemoryError):
+            if report["stop_reason"] == "completed":
+                report["stop_reason"] = "post_release_observation_failed"
+        if not report["ledger_empty"]:
+            report["stop_reason"] = "reservation_cleanup_failed"
+    return report
+
+
 def probe(candidate_dir: Path, *, expected_source: str, expected_tree: str,
           expected_manifest: str, component: str) -> dict:
     report = {"schema": "korgis-qwen4-host-component-sample-v1", "status": "blocked",
               "reason": "not_checked", "component": component if component in _COMPONENTS else None,
               "identity": None, "model_manifest_sha256": None, "observation": None,
-              "scope": "bounded_host_payload_sample_not_runtime", "payload_cap_bytes": _CAP,
+              "scope": "bounded_host_payload_sample_not_runtime",
+              "payload_cap_bytes": _RAMP_CAP if component == "static_ramp" else _CAP,
               "load_authorized": False, "resident_discount_applied": False,
               "inference_exercised": False, "device_memory_safety_claim": False,
               "metal_allocation_exercised": False}
@@ -171,24 +285,48 @@ def probe(candidate_dir: Path, *, expected_source: str, expected_tree: str,
         if description["status"] != "described":
             raise ValueError("verified_inventory_unavailable")
         headers = bundle_headers(path)
-        index, offset, size = select_range(component, description["inventory"], headers)
         if not receipt.matches_file(path):
             raise ValueError("bundle_changed_before_sample")
-        shard = gguf_shard_paths(path)[index]
-        fd = os.open(shard, os.O_RDONLY | os.O_NONBLOCK)
-        try:
-            _check_stamp(fd, receipt.shards[index])
-            def observe():
-                sample = _sample(observer)
-                _guard(sample, initial, reserve)
-                return sample
-            observation = read_sample(fd, offset, size, observe=observe, reserve=reserve)
-            _check_stamp(fd, receipt.shards[index])
-        finally:
-            os.close(fd)
+        paths = gguf_shard_paths(path)
+
+        def observe():
+            sample = _sample(observer)
+            _guard(sample, initial, reserve)
+            return sample
+
+        if component == "static_ramp":
+            ranges = _static_ranges(headers)
+            manager = ResourceManager(settings.budget, host_observer=observer)
+
+            def observe_ramp():
+                return observe() | {"vm_stat": _vm_breakdown()}
+
+            descriptors = {}
+            with ExitStack() as stack:
+                for index in sorted({i for i, _, _ in ranges}):
+                    fd = os.open(paths[index], os.O_RDONLY | os.O_NONBLOCK)
+                    stack.callback(os.close, fd)
+                    _check_stamp(fd, receipt.shards[index])
+                    descriptors[index] = fd
+                observation = read_static_ramp(ranges, descriptors, manager=manager,
+                                               observe=observe_ramp, reserve=reserve)
+                for index, fd in descriptors.items():
+                    _check_stamp(fd, receipt.shards[index])
+        else:
+            index, offset, size = select_range(component, description["inventory"], headers)
+            fd = os.open(paths[index], os.O_RDONLY | os.O_NONBLOCK)
+            try:
+                _check_stamp(fd, receipt.shards[index])
+                observation = read_sample(fd, offset, size, observe=observe, reserve=reserve)
+                _check_stamp(fd, receipt.shards[index])
+            finally:
+                os.close(fd)
         if not receipt.matches_file(path):
             raise ValueError("bundle_changed_during_sample")
-        report.update(status="observed", reason="diagnostic_only", observation=observation)
+        if component == "static_ramp" and observation["stop_reason"] != "completed":
+            report.update(reason=observation["stop_reason"], observation=observation)
+        else:
+            report.update(status="observed", reason="diagnostic_only", observation=observation)
     except ValueError as exc:
         reason = str(exc)
         report["reason"] = reason if re.fullmatch(r"[a-z0-9_]+", reason) else "invalid_sample"

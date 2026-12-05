@@ -94,3 +94,46 @@ def test_descriptor_must_match_verified_stamp(tmp_path):
         _check_stamp(f.fileno(), stamp)
     with b.open("rb") as f, pytest.raises(ValueError, match="sample_shard_changed"):
         _check_stamp(f.fileno(), stamp)
+
+
+def test_static_ramp_admission_and_cleanup(tmp_path, monkeypatch):
+    from local_llm_server import qwen4_component_sample as sample
+    from local_llm_server.resource_manager import ResourceManager
+    from local_llm_server.resources import ResourceBudget, ResourceValue, ResourceValueSource, SystemResourceSnapshot
+
+    def snapshot():
+        def measured(n):
+            return ResourceValue(n, ResourceValueSource.MEASURED, "bytes")
+        return SystemResourceSnapshot(captured_at_monotonic=0.0, platform="darwin",
+            total_memory_bytes=measured(32*1024**3), available_memory_bytes=measured(8*1024**3),
+            accelerator_memory_bytes=ResourceValue.unavailable("bytes"),
+            process_rss_bytes=measured(0))
+
+    monkeypatch.setattr(sample, "_RAMP_STAGES", (8, 32, 128, 256))
+    monkeypatch.setattr(sample, "_RAMP_CAP", 256)
+    monkeypatch.setattr(sample, "_CAP", 8)
+    p = tmp_path / "weights"
+    p.write_bytes(b"a" * 256)
+    for budget, expected, stop in ((1000, 256, "completed"), (48, 32, "admission_refused")):
+        manager = ResourceManager(ResourceBudget(budget), host_observer=SimpleNamespace(snapshot=snapshot))
+        with p.open("rb") as f:
+            report = sample.read_static_ramp(((0, 0, 256),), {0: f.fileno()},
+                manager=manager, observe=observation, reserve=_RESERVE)
+        assert report["payload_bytes_read"] == expected
+        assert report["stop_reason"] == stop
+        assert report["ledger_empty"] is True
+        assert report["after_release"] is not None
+        assert report["physical_upper_bound"] is None
+        assert not manager.snapshot()
+
+
+def test_static_ramp_excludes_ple_experts_and_caps(monkeypatch):
+    from local_llm_server import qwen4_component_sample as sample
+    monkeypatch.setattr(sample, "_RAMP_CAP", 16)
+    header = SimpleNamespace(file_bytes=100, tensors=[
+        SimpleNamespace(name="per_layer_token_embd.weight", nbytes=20, file_offset=0),
+        SimpleNamespace(name="blk.0.ffn_down_exps.weight", nbytes=20, file_offset=20),
+        SimpleNamespace(name="output.weight", nbytes=8, file_offset=40),
+        SimpleNamespace(name="token_embd.weight", nbytes=20, file_offset=48),
+    ])
+    assert sample._static_ranges([header]) == ((0, 40, 8), (0, 48, 8))
