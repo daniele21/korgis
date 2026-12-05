@@ -11,6 +11,7 @@ import os
 import platform
 import re
 import stat
+import subprocess
 import time
 from pathlib import Path
 from contextlib import ExitStack
@@ -144,7 +145,10 @@ def read_sample(fd: int, offset: int, size: int, *, observe, reserve: int) -> di
 
 def _vm_breakdown() -> dict:
     """Disjoint labels are not implied; page categories may overlap."""
-    raw = _default_run_command(("vm_stat",))
+    try:
+        raw = _default_run_command(("vm_stat",))
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError("vm_stat_unavailable") from exc
     page_size = _parse_page_size(raw)
     counters = _parse_vm_stat_counters(raw)
     keys = ("Pages free", "Pages inactive", "Pages speculative",
