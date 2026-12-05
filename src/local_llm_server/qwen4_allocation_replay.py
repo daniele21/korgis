@@ -15,12 +15,11 @@ from pathlib import Path
 from .artifact_identity import sha256_file
 from .artifact_verification import ArtifactVerificationStore
 from .qwen4_component_sample import inspect_local_bundle, _vm_breakdown
-from .qwen4_fit_probe import _host
 from .qwen4_native_qualification import require_host, _MANIFEST, _UPSTREAM
 from .resource_manager import AdmissionDecision, ReservationKind, ResourceManager
 from .resource_policy import ResourcePolicySettings
 from .resources_macos import MacOSResourceObserver
-from .resources_macos_native import read_native_process_counters, read_native_pressure_level
+from .resources_macos_native import read_native_process_counters
 
 _MIB = 1024**2
 _METADATA_ALLOWANCE = 768*_MIB
@@ -165,10 +164,18 @@ def run_protocol(channel, manager, *, report: dict, observe, permit) -> None:
 
 
 def sample_host(observer) -> dict:
-    host = _host(observer)
-    native = read_native_pressure_level()
-    return host | {"native_pressure_level": native.value,
-                   "native_pressure_source": native.source.value}
+    snapshot = observer.snapshot()
+    native = snapshot.native_memory.pressure_level
+    # Keep one coherent snapshot for both native and derived observations.
+    from .resources import classify_memory_pressure
+    return {"available_memory_bytes": snapshot.available_memory_bytes.value,
+            "available_memory_source": snapshot.available_memory_bytes.source.value,
+            "total_memory_bytes": snapshot.total_memory_bytes.value,
+            "swap_used_bytes": snapshot.swap_used_bytes.value,
+            "swap_source": snapshot.swap_used_bytes.source.value,
+            "derived_pressure": classify_memory_pressure(snapshot).value,
+            "native_pressure_level": native.value,
+            "native_pressure_source": native.source.value}
 
 
 def record_guard_sample(report: dict, current: dict, baseline: dict, reserve: int) -> None:
