@@ -14,4 +14,21 @@ The native candidate adds fixed static, PLE and expert byte-roundtrip modes. It 
 
 Physical suite `qwen4_native_qualification --suite all` uses a single verified hosted artifact, ordinary transient ResourceManager reservations for each bounded case (requested bytes plus explicit 256 MiB allowance, not a proven bound), continuous sampled host/swap/child footprint checks, 30s per-child deadline and deterministic termination/release. Fixed synthetic cases precede exact local static/PLE/expert byte copies. The original manifest and receipt must match; no writes to the model. The suite also reports the conservative canonical full-artifact+1 GiB-cache admission preview, never grants full load or computes an admission discount. Shared host evidence is exploratory, not a production cache or complete model graph qualification. Native hosted fixture tests are distinct from the Mac run.
 
-Target Mac suite now observed seven passing cases; exact physical results and limitations are maintained in the [Qwen4 workstream checkpoint](workstreams/qwen4-lazy-pilot.md#physical-checkpoint--2026-12-05). This does not qualify the serving graph, complete cache or model-shaped resident envelope.
+Target Mac suite now observed seven passing cases; exact physical results and limitations are maintained in the [Qwen4 workstream checkpoint](qwen4-native-buffer-calibration.md#physical-checkpoint--2026-12-05). This does not qualify the serving graph, complete cache or model-shaped resident envelope.
+
+## Physical checkpoint — 2026-12-05
+
+Owner-approved shared-host experiments; model never downloaded again. Local receipt refresh [47531693014](https://github.com/daniele21/local-runner-infra/actions/runs/47531693014) streamed both existing shards and restored exact manifest `ec0f689348a300bad004fb50feccb67914a5ca1263111c33d544a2f2d82e250c`; stale file stamps only. Host ramp [47533207082](https://github.com/daniele21/local-runner-infra/actions/runs/47533207082) completed 2 GiB of real static payload, normal derived pressure, zero swap growth, ledger empty. See [host sampling](../qwen4-component-sampling.md).
+
+Physical native suite [47534591059](https://github.com/daniele21/local-runner-infra/actions/runs/47534591059), `local-mac-mini-3`, non-paravirtual Metal, 32 GiB. Source `b2d3ea3e4f283c45b62dcbe1b4aee4f92a867a48`, hosted build run 47534093803, checkout `8888d614c7efd3f0dd70100c462c7a788cda8060`, tree `638e9fbf1dec3554d50973fd96385f12f55576ba`, artifact 15939175412, ZIP SHA256 `20e6b5195bbdd1a40c381b7a17879e5dd8876c6b6918f04ab933b10702eeb8eb`. Seven cases PASS under transient ResourceManager admission, original guard, sampled host pressure normal, swap 0 throughout, empty ledger and private cleanup. Four listeners and one worker observed at start/end (not exclusive host qualification).
+
+| Physical native case | Requested payload / device storage | Observed outcome |
+| --- | ---: | --- |
+| Synthetic 8/32/128/256 MiB | 268,435,456 B maximum case | all copies verified, device available restored after each |
+| Real static prefix | 8,388,608 B | native upload/readback exact |
+| PLE first/last rows | 144 B, backend buffer 160 B | duplicate remap and readback exact; not full PLE graph |
+| Two selected down experts | 1,441,792 B | native selected read pipeline + Metal slot roundtrip exact, staging 10,092,544 B |
+
+256 MiB calibration: native process footprint 56,230,632 B before, 325,092,264 B touched, 56,509,160 B released; device available 26,800,144,384 -> 26,531,708,928 -> 26,800,144,384 B. Parent sampling can miss short-lived child peaks. Native phase observations, host estimates and device bytes overlap; none is a complete physical bound. No performance benchmark or full model load.
+
+**Full model preview still REJECT**: canonical partial floor 36,258,328,864 B (full GGUF bundle + configured 1 GiB cache), context/backend overhead/safety margin unavailable; host growth and OS reserve refusal. No load authorization or residency discount. Q4-5a primitive evidence does not establish production cache correctness or numerical graph equivalence; Q4-3/Q4-4/Q4-5c/Q4-5d remain blocked until qualified component geometry, simultaneous peak and actual managed load are demonstrated. Next: measure actual model-shaped static, KV/recurrent, compute, PLE and expert-cache/staging allocations (not repeated byte-only extrapolations), then consider ordinary managed admission using a conservative complete qualified envelope. Full integration and release gates, including #286, unchanged.
