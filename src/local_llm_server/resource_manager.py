@@ -218,9 +218,10 @@ class ResourceManager:
         The current policy remains the sole admission authority. Existing swap
         occupancy is reported, not treated as fresh paging or extra capacity.
         """
-        sizes = tuple(sorted(set(candidate_bytes)))
-        if not sizes or len(sizes) > 8 or any(type(n) is not int or not 0 < n <= 256*1024**2 for n in sizes):
+        if (not 1 <= len(candidate_bytes) <= 8
+                or any(type(n) is not int or not 0 < n <= 256*1024**2 for n in candidate_bytes)):
             raise ValueError("invalid bounded probe candidates")
+        sizes = tuple(sorted(set(candidate_bytes)))
         if not 3 <= len(samples) <= 8:
             raise ValueError("memory window requires three to eight samples")
 

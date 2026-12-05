@@ -18,6 +18,7 @@ from .qwen4_component_sample import inspect_local_bundle, _vm_breakdown
 from .qwen4_native_qualification import require_host, _MANIFEST, _UPSTREAM
 from .resource_manager import AdmissionDecision, ReservationKind, ResourceManager
 from .resource_policy import ResourcePolicySettings
+from .resources import classify_memory_pressure
 from .resources_macos import MacOSResourceObserver
 from .resources_macos_native import read_native_process_counters
 
@@ -167,7 +168,6 @@ def sample_host(observer) -> dict:
     snapshot = observer.snapshot()
     native = snapshot.native_memory.pressure_level
     # Keep one coherent snapshot for both native and derived observations.
-    from .resources import classify_memory_pressure
     return {"available_memory_bytes": snapshot.available_memory_bytes.value,
             "available_memory_source": snapshot.available_memory_bytes.source.value,
             "total_memory_bytes": snapshot.total_memory_bytes.value,
@@ -175,7 +175,11 @@ def sample_host(observer) -> dict:
             "swap_source": snapshot.swap_used_bytes.source.value,
             "derived_pressure": classify_memory_pressure(snapshot).value,
             "native_pressure_level": native.value,
-            "native_pressure_source": native.source.value}
+            "native_pressure_source": native.source.value,
+            "compressor_physical_bytes": snapshot.native_memory.compressor_physical_bytes.value,
+            "compressor_logical_bytes": snapshot.native_memory.compressor_logical_bytes.value,
+            "pageouts_bytes": snapshot.native_memory.pageouts_bytes.value,
+            "swapouts_bytes": snapshot.native_memory.swapouts_bytes.value}
 
 
 def record_guard_sample(report: dict, current: dict, baseline: dict, reserve: int) -> None:
@@ -190,6 +194,8 @@ def record_guard_sample(report: dict, current: dict, baseline: dict, reserve: in
         require_host(current, baseline, reserve)
         if current["native_pressure_level"] in (2, 4):
             raise ValueError("native_kernel_pressure_elevated")
+        if current["native_pressure_level"] != 1 or current["native_pressure_source"] != "measured":
+            raise ValueError("native_kernel_pressure_unavailable")
     except ValueError:
         if report["first_guard_failure"] is None:
             report["first_guard_failure"] = current.copy()
@@ -291,12 +297,21 @@ def execute(binary: Path, path: Path, *, observer, manager, reserve: int) -> dic
     return report
 
 
+def preflight_window(observer, manager, *, sleep=time.sleep) -> dict:
+    """Three fresh host-only observations; no allocation or reservation."""
+    samples = [observer.snapshot()]
+    for _ in range(2):
+        sleep(1)
+        samples.append(observer.snapshot())
+    return manager.preview_memory_window(samples, candidate_bytes=(64*_MIB, 128*_MIB, _CHUNK))
+
+
 def probe(root: Path, *, source: str, tree: str, digest: str) -> dict:
     result = {"schema": "korgis-qwen4-allocation-replay-v1", "status": "blocked",
               "reason": "not_checked", "scope": "shared_host_exploratory",
               "model_manifest_sha256": None, "model_loaded": False, "inference_exercised": False,
               "load_authorized": False, "resident_discount_applied": False,
-              "physical_upper_bound": None, "observation": None}
+              "physical_upper_bound": None, "observation": None, "shadow_preflight": None}
     try:
         if platform.system() != "Darwin" or platform.machine() != "arm64":
             raise ValueError("apple_silicon_required")
@@ -312,6 +327,14 @@ def probe(root: Path, *, source: str, tree: str, digest: str) -> dict:
             raise ValueError("live_host_guard_required")
         observer = MacOSResourceObserver()
         manager = ResourceManager(settings.budget, host_observer=observer)
+        window = preflight_window(observer, manager)
+        result["shadow_preflight"] = window
+        if window["assessment"] != "eligible_for_existing_bounded_probe":
+            raise ValueError("shadow_preflight_not_eligible")
+        if window["recommended_probe_bytes"] != _CHUNK:
+            # The existing native protocol is fixed at 256 MiB. Never change its
+            # geometry or promote a smaller recommendation to permission.
+            raise ValueError("shadow_preflight_smaller_chunk_recommended")
         observation = execute(binary, path, observer=observer, manager=manager,
                               reserve=max(2*1024**3, settings.headroom_bytes))
         result["observation"] = observation

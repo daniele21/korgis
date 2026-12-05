@@ -151,7 +151,7 @@ def test_shadow_window_refuses_or_defers_on_pressure_and_paging(kwargs,expected)
     assert not manager.snapshot()
 
 
-def test_shadow_native_normal_does_not_change_production_policy():
+def test_shadow_native_warning_does_not_change_production_policy():
     from types import SimpleNamespace
     sample = _window(native=2)[0]
     manager = ResourceManager(ResourceBudget(None), host_observer=SimpleNamespace(snapshot=lambda: sample))
@@ -170,3 +170,12 @@ def test_shadow_window_missing_and_reset_evidence_never_qualifies():
     assert manager.preview_memory_window(samples, candidate_bytes=(64*1024**2,))["assessment"] == "inconclusive"
     assert manager.preview_memory_window(_window(swapout_step=-16384),
                                          candidate_bytes=(64*1024**2,))["reason"] == "counter_reset"
+
+
+def test_shadow_rejects_invalid_candidate_sizes():
+    from types import SimpleNamespace
+    samples = _window()
+    manager = ResourceManager(ResourceBudget(None), host_observer=SimpleNamespace(snapshot=lambda: samples[-1]))
+    for sizes in ((), (True, 1), (64*1024**2, 257*1024**2)):
+        with pytest.raises(ValueError, match="invalid bounded probe"):
+            manager.preview_memory_window(samples, candidate_bytes=sizes)

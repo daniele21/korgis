@@ -96,3 +96,26 @@ def test_native_kernel_warning_adds_guard_even_when_derived_is_normal():
     with pytest.raises(ValueError, match="native_kernel_pressure_elevated"):
         replay.record_guard_sample(report, host, host, 2*1024**3)
     assert report["first_guard_failure"] == host
+
+
+def test_shadow_preflight_observes_three_samples_without_reserving():
+    observer, manager = Mock(), Mock()
+    observer.snapshot.side_effect = ["first", "second", "third"]
+    sleep = Mock()
+    manager.preview_memory_window.return_value = {"assessment": "blocked"}
+    assert replay.preflight_window(observer, manager, sleep=sleep) == {"assessment": "blocked"}
+    manager.preview_memory_window.assert_called_once_with(
+        ["first","second","third"], candidate_bytes=(64*replay._MIB,128*replay._MIB,replay._CHUNK))
+    manager.reserve.assert_not_called()
+    assert sleep.call_count == 2
+
+
+def test_replay_guard_rejects_missing_native_pressure_after_preflight():
+    host = {"derived_pressure": "normal", "available_memory_source": "measured",
+            "swap_source": "measured", "available_memory_bytes": 8*1024**3,
+            "swap_used_bytes": 0, "native_pressure_level": None, "native_pressure_source": "unavailable"}
+    report = {"minimum_available_bytes": host["available_memory_bytes"],
+              "maximum_swap_bytes": 0, "first_guard_failure": None}
+    with pytest.raises(ValueError, match="native_kernel_pressure_unavailable"):
+        replay.record_guard_sample(report, host, host, 2*1024**3)
+    assert report["first_guard_failure"] == host
