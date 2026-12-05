@@ -179,9 +179,9 @@ def probe(root: Path, *, source: str, tree: str, digest: str) -> dict:
             raise ValueError("live_host_guard_required")
         observer = MacOSResourceObserver()
         ordinary = ResourceManager(settings.budget, host_observer=observer)
-        window = preflight_window(observer, ordinary)
-        report["shadow_preflight"] = window
         reserve = max(_WARNING_FLOOR, settings.headroom_bytes)
+        window = preflight_window(observer, ordinary, warning_reserve=reserve)
+        report["shadow_preflight"] = window
         warning = warning_preflight(window, reserve)
         report["warning_preflight"] = warning
         if not warning["eligible"]:

@@ -180,9 +180,13 @@ def test_warning_preflight_accepts_stable_window_and_refuses_active_paging():
             for i in range(3)]
     result = replay.warning_preflight({"samples":rows}, replay._WARNING_FLOOR)
     assert result["eligible"]
+    rows[1]["pageouts_bytes"] += 448*1024
+    rows[2]["pageouts_bytes"] += 448*1024
+    result = replay.warning_preflight({"samples":rows}, replay._WARNING_FLOOR)
+    assert result["eligible"] and result["paging_growth_bytes"] == 448*1024
     rows[2]["pageouts_bytes"] += 16384
     result = replay.warning_preflight({"samples":rows}, replay._WARNING_FLOOR)
-    assert not result["eligible"] and result["reason"] == "warning_replay_preexisting_paging"
+    assert not result["eligible"] and result["reason"] == "warning_replay_paging_not_settled"
 
 
 def test_warning_compression_growth_is_observed_not_automatic_refusal():
@@ -230,3 +234,49 @@ def test_settle_does_not_swallow_guard_failure():
     observe = Mock(side_effect=ValueError("warning_replay_critical_pressure"))
     with pytest.raises(ValueError, match="warning_replay_critical_pressure"):
         replay.settle_warning_stage(observe, sleep=Mock())
+
+
+@pytest.mark.parametrize("field,increment,reason", [
+    ("pageouts_bytes",5*replay._MIB,"warning_replay_preexisting_paging"),
+    ("swap_used_bytes",2*replay._MIB,"warning_replay_preexisting_paging"),
+    ("swapouts_bytes",2*replay._MIB,"warning_replay_paging_not_settled"),
+    ("native_pressure_level",2,"warning_replay_critical_pressure"),
+])
+def test_preflight_hard_refusals(field,increment,reason):
+    host = warning_host()
+    rows = [host | {"available_bytes": host["available_memory_bytes"],
+                    "total_bytes":host["total_memory_bytes"],"captured_at_monotonic":10+i}
+            for i in range(3)]
+    rows[-1][field] += increment
+    result = replay.warning_preflight({"samples":rows},replay._WARNING_FLOOR)
+    assert not result["eligible"] and result["reason"] == reason
+
+
+def test_preflight_waits_for_quiet_tail_without_resetting_baseline():
+    host = warning_host()
+    rows = [host | {"available_bytes":host["available_memory_bytes"],
+                    "total_bytes":host["total_memory_bytes"],"captured_at_monotonic":10+i,
+                    "pageouts_bytes":host["pageouts_bytes"]+n*16384}
+            for i,n in enumerate([0,1,2,2])]
+    observer,manager,sleep = Mock(),Mock(),Mock()
+    observer.snapshot.side_effect = rows
+    manager.preview_memory_window.side_effect = lambda samples, **kwargs: {"samples":list(samples)}
+    window = replay.preflight_window(observer,manager,sleep=sleep,warning_reserve=replay._WARNING_FLOOR)
+    assert len(window["samples"]) == 4
+    assert replay.warning_preflight(window,replay._WARNING_FLOOR)["paging_growth_bytes"] == 32768
+    manager.reserve.assert_not_called()
+
+
+def test_preflight_refuses_persistent_paging_after_maximum_window():
+    host = warning_host()
+    rows = [host | {"available_bytes":host["available_memory_bytes"],
+                    "total_bytes":host["total_memory_bytes"],"captured_at_monotonic":10+i,
+                    "pageouts_bytes":host["pageouts_bytes"]+i*16384}
+            for i in range(replay._SETTLE_SAMPLES)]
+    observer,manager,sleep = Mock(),Mock(),Mock()
+    observer.snapshot.side_effect = rows
+    manager.preview_memory_window.side_effect = lambda samples, **kwargs: {"samples":list(samples)}
+    window = replay.preflight_window(observer,manager,sleep=sleep,warning_reserve=replay._WARNING_FLOOR)
+    assert len(window["samples"]) == replay._SETTLE_SAMPLES
+    assert not replay.warning_preflight(window,replay._WARNING_FLOOR)["eligible"]
+    manager.reserve.assert_not_called()

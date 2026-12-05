@@ -123,13 +123,13 @@ def settle_warning_stage(observe, *, sleep=time.sleep) -> dict:
 
 
 def warning_preflight(window: dict, reserve: int) -> dict:
-    """Compare the old shadow policy with a fixed, bounded warning trial."""
+    """Bounded diagnostic preflight: accept quiet tails, not zero lifetime paging."""
     result = {"scope": "warning_replay_only", "eligible": False, "reason": "invalid_window"}
     rows = window.get("samples", [])
-    if len(rows) != 3:
+    if not 3 <= len(rows) <= _SETTLE_SAMPLES:
         return result
     times = [r["captured_at_monotonic"] for r in rows]
-    if any(not 0 < b-a <= 10 for a,b in zip(times,times[1:])):
+    if any(not 0 < b-a <= 10 for a,b in zip(times,times[1:])) or times[-1]-times[0] > 30:
         return result
     samples = [r | {"available_memory_bytes": r["available_bytes"],
                     "total_memory_bytes": r["total_bytes"],
@@ -141,15 +141,32 @@ def warning_preflight(window: dict, reserve: int) -> dict:
         for current in samples:
             require_warning_host(current, baseline, previous, reserve)
             previous = current
-        # Do not begin during an already active paging episode or fast
-        # background contraction. Historical swap occupancy is not a refusal.
-        if (any(r[k] != baseline[k] for r in samples for k in _WARNING_COUNTERS)
-                or max(r["swap_used_bytes"] for r in samples) > baseline["swap_used_bytes"]):
+        # A small transient pageout is not evidence of unsafe load. Keep the
+        # preflight budget much narrower than the active trial's cumulative cap.
+        # Never erase earlier growth by extending the observation window.
+        paging = max(samples[-1][k]-baseline[k] for k in _WARNING_COUNTERS)
+        swap = max(r["swap_used_bytes"] for r in samples)-baseline["swap_used_bytes"]
+        result["paging_growth_bytes"] = paging
+        result["swap_growth_bytes"] = swap
+        if paging > 4*_MIB or swap > _MIB:
             raise ValueError("warning_replay_preexisting_paging")
         if baseline["available_memory_bytes"]-min(r["available_memory_bytes"] for r in samples) > 512*_MIB:
             raise ValueError("warning_replay_unstable_baseline")
         if max(r["compressor_physical_bytes"] for r in samples)-baseline["compressor_physical_bytes"] > 128*_MIB:
             raise ValueError("warning_replay_unstable_baseline_compression")
+        tail = samples[-3:]
+        first = tail[0]
+        # At most 1 MiB per counter over the last two intervals, and no
+        # consecutive growth in either counter or swap across both intervals.
+        # This separates small bursts from continuous paging, even at low rates.
+        persistent = any(all(b[k] > a[k] for a,b in zip(tail,tail[1:]))
+                         for k in (*_WARNING_COUNTERS, "swap_used_bytes"))
+        if (persistent or any(tail[-1][k]-first[k] > _SETTLE_PAGING_GROWTH for k in _WARNING_COUNTERS)
+                or max(r["swap_used_bytes"] for r in tail)-first["swap_used_bytes"] > _SETTLE_PAGING_GROWTH):
+            raise ValueError("warning_replay_paging_not_settled")
+        if (first["available_memory_bytes"]-min(r["available_memory_bytes"] for r in tail) > _SETTLE_AVAILABLE_LOSS
+                or max(r["compressor_physical_bytes"] for r in tail)-first["compressor_physical_bytes"] > _SETTLE_COMPRESSOR_GROWTH):
+            raise ValueError("warning_replay_baseline_not_settled")
         result.update(eligible=True, reason="bounded_warning_trial_eligible")
     except (ValueError, KeyError, TypeError) as exc:
         result["reason"] = str(exc) if re.fullmatch(r"[a-z0-9_]+", str(exc)) else "invalid_window"
@@ -440,13 +457,26 @@ def execute(binary: Path, path: Path, *, observer, manager, reserve: int,
     return report
 
 
-def preflight_window(observer, manager, *, sleep=time.sleep) -> dict:
-    """Three fresh host-only observations; no allocation or reservation."""
+def preflight_window(observer, manager, *, sleep=time.sleep, warning_reserve=None) -> dict:
+    """Host-only observations; no allocation or reservation.
+
+    Normal mode retains exactly three samples. A warning trial may extend
+    the same baseline by up to three observations to wait out a small burst.
+    Hard refusals never trigger another observation window.
+    """
     samples = [observer.snapshot()]
     for _ in range(2):
         sleep(1)
         samples.append(observer.snapshot())
-    return manager.preview_memory_window(samples, candidate_bytes=(64*_MIB, 128*_MIB, _CHUNK))
+    while True:
+        window = manager.preview_memory_window(samples, candidate_bytes=(64*_MIB, 128*_MIB, _CHUNK))
+        if warning_reserve is None or len(samples) >= _SETTLE_SAMPLES:
+            return window
+        decision = warning_preflight(window, warning_reserve)
+        if decision["reason"] not in ("warning_replay_paging_not_settled", "warning_replay_baseline_not_settled"):
+            return window
+        sleep(1)
+        samples.append(observer.snapshot())
 
 
 def probe(root: Path, *, source: str, tree: str, digest: str, warning_trial: bool = False) -> dict:
@@ -472,9 +502,10 @@ def probe(root: Path, *, source: str, tree: str, digest: str, warning_trial: boo
             raise ValueError("live_host_guard_required")
         observer = MacOSResourceObserver()
         manager = ResourceManager(settings.budget, host_observer=observer)
-        window = preflight_window(observer, manager)
-        result["shadow_preflight"] = window
         reserve = max(2*1024**3, settings.headroom_bytes)
+        window = preflight_window(observer, manager,
+                                  warning_reserve=max(reserve, _WARNING_FLOOR) if warning_trial else None)
+        result["shadow_preflight"] = window
         if warning_trial:
             reserve = max(reserve, _WARNING_FLOOR)
             warning = warning_preflight(window, reserve)
