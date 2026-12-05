@@ -413,6 +413,12 @@ class ResourceManager:
             ),
         )
 
+    def _host_pressure_and_reserve(self, snapshot: SystemResourceSnapshot) -> tuple[ResourcePressure, int]:
+        """Canonical production guard. Only isolated physical probes may specialize it."""
+        total = snapshot.total_memory_bytes.value
+        return (self._effective_pressure(classify_memory_pressure(snapshot)),
+                max(2 * 1024**3, min(6 * 1024**3, ceil(total * 0.1875))))
+
     def _check_host_available(
         self, requested_bytes: int, *, exclude_reservation_id: str | None = None,
         snapshot: SystemResourceSnapshot | None = None,
@@ -449,14 +455,13 @@ class ResourceManager:
         # The conservative OS reserve alone is not enough when the measured
         # host is already under pressure (especially with a small new load).
         # No resident runtime is unloaded here; admission only rejects.
-        pressure = self._effective_pressure(classify_memory_pressure(snapshot))
+        pressure, reserve = self._host_pressure_and_reserve(snapshot)
         if pressure in {ResourcePressure.ELEVATED, ResourcePressure.CRITICAL}:
             return self._result(
                 AdmissionDecision.REJECT,
                 requested_bytes=requested_bytes,
                 reason=f"host available memory unsafe: host memory pressure is {pressure.value}; rejecting new allocation",
             )
-        reserve = max(2 * 1024**3, min(6 * 1024**3, ceil(total * 0.1875)))
         pending = sum(
             entry.accounted_bytes
             for key, entry in self._reservations.items()

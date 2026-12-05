@@ -119,3 +119,68 @@ def test_replay_guard_rejects_missing_native_pressure_after_preflight():
     with pytest.raises(ValueError, match="native_kernel_pressure_unavailable"):
         replay.record_guard_sample(report, host, host, 2*1024**3)
     assert report["first_guard_failure"] == host
+
+
+def warning_host():
+    return {"derived_pressure": "elevated", "native_pressure_level": 2,
+            "native_pressure_source": "measured", "available_memory_source": "measured",
+            "swap_source": "measured", "total_memory_bytes": 32*1024**3,
+            "available_memory_bytes": 5*1024**3, "swap_used_bytes": 9*1024**3,
+            "compressor_physical_bytes": 10*1024**3, "compressor_logical_bytes": 16*1024**3,
+            "pageouts_bytes": 100*replay._MIB, "swapouts_bytes": 200*replay._MIB}
+
+
+def test_warning_mode_permits_stable_warning_and_existing_swap():
+    host = warning_host()
+    replay.require_warning_host(host, host, host, replay._WARNING_FLOOR)
+
+
+@pytest.mark.parametrize("changes,reason", [
+    ({"native_pressure_level":4}, "warning_replay_critical_pressure"),
+    ({"derived_pressure":"critical"}, "warning_replay_critical_pressure"),
+    ({"available_memory_bytes":3*1024**3}, "warning_replay_headroom_floor"),
+    ({"native_pressure_level":None}, "warning_replay_pressure_unavailable"),
+    ({"swap_used_bytes":10*1024**3}, "warning_replay_paging_growth"),
+    ({"pageouts_bytes":300*replay._MIB}, "warning_replay_paging_growth"),
+    ({"swapouts_bytes":199*replay._MIB}, "warning_replay_counter_reset"),
+    ({"compressor_physical_bytes":11*1024**3}, "warning_replay_compressor_growth"),
+])
+def test_warning_mode_retains_hard_stops(changes,reason):
+    host = warning_host()
+    with pytest.raises(ValueError, match=reason):
+        replay.require_warning_host(host | changes, host, host, replay._WARNING_FLOOR)
+
+
+def test_warning_manager_is_isolated_and_preserves_pending_budget_and_release():
+    from local_llm_server.resource_manager import ResourceManager, ReservationKind
+    from local_llm_server.resources import ResourceBudget, ResourceValue, ResourceValueSource, SystemResourceSnapshot, NativeMemoryEvidence
+    def measured(value, unit="bytes"):
+        return ResourceValue(value, ResourceValueSource.MEASURED, unit)
+    sample = SystemResourceSnapshot(
+        captured_at_monotonic=1, platform="darwin",
+        total_memory_bytes=measured(32*1024**3), available_memory_bytes=measured(5*1024**3),
+        native_memory=NativeMemoryEvidence(pressure_level=measured(2,"level")))
+    observer = SimpleNamespace(snapshot=lambda: sample)
+    budget = ResourceBudget(512*replay._MIB)
+    ordinary = ResourceManager(budget, host_observer=observer)
+    experimental = replay._WarningReplayManager(budget, host_observer=observer)
+    assert ordinary.reserve("normal",256*replay._MIB).decision is AdmissionDecision.REJECT
+    with pytest.raises(ValueError, match="transient_only"):
+        experimental.reserve("resident", 256*replay._MIB)
+    assert experimental.reserve("one",256*replay._MIB,kind=ReservationKind.TRANSIENT).decision is AdmissionDecision.ADMIT
+    assert experimental.commit("one").decision is AdmissionDecision.ADMIT
+    assert experimental.reserve("over",257*replay._MIB,kind=ReservationKind.TRANSIENT).decision is AdmissionDecision.REJECT
+    assert experimental.release("one")
+    assert not experimental.snapshot()
+
+
+def test_warning_preflight_accepts_stable_window_and_refuses_active_paging():
+    host = warning_host()
+    rows = [host | {"available_bytes": host["available_memory_bytes"],
+                    "total_bytes":host["total_memory_bytes"],"captured_at_monotonic":10+i}
+            for i in range(3)]
+    result = replay.warning_preflight({"samples":rows}, replay._WARNING_FLOOR)
+    assert result["eligible"]
+    rows[2]["pageouts_bytes"] += 16384
+    result = replay.warning_preflight({"samples":rows}, replay._WARNING_FLOOR)
+    assert not result["eligible"] and result["reason"] == "warning_replay_preexisting_paging"

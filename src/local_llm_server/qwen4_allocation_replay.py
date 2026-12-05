@@ -18,7 +18,7 @@ from .qwen4_component_sample import inspect_local_bundle, _vm_breakdown
 from .qwen4_native_qualification import require_host, _MANIFEST, _UPSTREAM
 from .resource_manager import AdmissionDecision, ReservationKind, ResourceManager
 from .resource_policy import ResourcePolicySettings
-from .resources import classify_memory_pressure
+from .resources import ResourcePressure, ResourceValueSource, classify_memory_pressure
 from .resources_macos import MacOSResourceObserver
 from .resources_macos_native import read_native_process_counters
 
@@ -29,6 +29,99 @@ _TOTAL = 5*1024*_MIB
 _PADDING = 65536
 _ROLES = {"model", "kv_recurrent", "cache_staging", "compute"}
 _BIN = "korgis-qwen4-allocation-replay"
+
+
+# Owner-approved, isolated diagnostic only. Never selected by serving composition.
+_WARNING_FLOOR = 4*1024**3
+_WARNING_PAGING_CAP = 128*_MIB
+_WARNING_COMPRESSOR_CAP = 512*_MIB
+_WARNING_COUNTERS = ("pageouts_bytes", "swapouts_bytes")
+_WARNING_FIELDS = ("available_memory_bytes", "total_memory_bytes", "swap_used_bytes",
+                   "compressor_physical_bytes", "compressor_logical_bytes", *_WARNING_COUNTERS)
+
+
+class _WarningReplayManager(ResourceManager):
+    """Reuse the canonical ledger, pending growth factor and commit/rollback.
+
+    Only the explicitly selected diagnostic pressure/floor differs. Production
+    construction never selects this class; no resident discount or load.
+    """
+    def _host_pressure_and_reserve(self, snapshot):
+        derived = self._effective_pressure(classify_memory_pressure(snapshot))
+        native = snapshot.native_memory.pressure_level
+        if (snapshot.platform != "darwin" or native.source is not ResourceValueSource.MEASURED
+                or type(native.value) is not int or native.value not in (1, 2)
+                or derived not in (ResourcePressure.NORMAL, ResourcePressure.ELEVATED)):
+            return ResourcePressure.CRITICAL, _WARNING_FLOOR
+        # The warning is an explicit experimental condition, not "normal"
+        # system health. This return is only the private ledger's gate input.
+        return ResourcePressure.NORMAL, max(_WARNING_FLOOR, self.budget.headroom_bytes)
+
+    def reserve(self, reservation_id, requested_bytes, *, kind=ReservationKind.RESIDENT):
+        if kind is not ReservationKind.TRANSIENT:
+            raise ValueError("warning_replay_transient_only")
+        if not 0 <= requested_bytes <= _METADATA_ALLOWANCE:
+            raise ValueError("warning_replay_stage_cap")
+        with self._lock:
+            if sum(r.accounted_bytes for r in self.snapshot()) + requested_bytes > _TOTAL+_METADATA_ALLOWANCE+64*_MIB:
+                raise ValueError("warning_replay_total_cap")
+            return super().reserve(reservation_id, requested_bytes, kind=kind)
+
+
+def require_warning_host(current: dict, baseline: dict, previous: dict, reserve: int) -> None:
+    if (current.get("native_pressure_source") != "measured"
+            or current.get("available_memory_source") != "measured"
+            or current.get("swap_source") != "measured"
+            or any(type(current.get(k)) is not int or current[k] < 0 for k in _WARNING_FIELDS)
+            or current["total_memory_bytes"] != baseline["total_memory_bytes"]
+            or not 0 < current["total_memory_bytes"]
+            or current["available_memory_bytes"] > current["total_memory_bytes"]):
+        raise ValueError("warning_replay_observation_unavailable")
+    if current["native_pressure_level"] == 4 or current["derived_pressure"] == "critical":
+        raise ValueError("warning_replay_critical_pressure")
+    if current["native_pressure_level"] not in (1, 2) or current["derived_pressure"] not in ("normal", "elevated"):
+        raise ValueError("warning_replay_pressure_unavailable")
+    if current["available_memory_bytes"] < max(_WARNING_FLOOR, reserve):
+        raise ValueError("warning_replay_headroom_floor")
+    if any(current[k] < previous[k] for k in _WARNING_COUNTERS):
+        raise ValueError("warning_replay_counter_reset")
+    if (current["swap_used_bytes"] > baseline["swap_used_bytes"]+_WARNING_PAGING_CAP
+            or any(current[k] > baseline[k]+_WARNING_PAGING_CAP for k in _WARNING_COUNTERS)):
+        raise ValueError("warning_replay_paging_growth")
+    if current["compressor_physical_bytes"] > baseline["compressor_physical_bytes"]+_WARNING_COMPRESSOR_CAP:
+        raise ValueError("warning_replay_compressor_growth")
+
+
+def warning_preflight(window: dict, reserve: int) -> dict:
+    """Compare the old shadow policy with a fixed, bounded warning trial."""
+    result = {"scope": "warning_replay_only", "eligible": False, "reason": "invalid_window"}
+    rows = window.get("samples", [])
+    if len(rows) != 3:
+        return result
+    times = [r["captured_at_monotonic"] for r in rows]
+    if any(not 0 < b-a <= 10 for a,b in zip(times,times[1:])):
+        return result
+    samples = [r | {"available_memory_bytes": r["available_bytes"],
+                    "total_memory_bytes": r["total_bytes"],
+                    "available_memory_source": "measured",
+                    "swap_source": "measured", "native_pressure_source": "measured"}
+               for r in rows]
+    baseline = previous = samples[0]
+    try:
+        for current in samples:
+            require_warning_host(current, baseline, previous, reserve)
+            previous = current
+        # Do not begin during an already active paging episode or fast
+        # background contraction. Historical swap occupancy is not a refusal.
+        if (any(r[k] != baseline[k] for r in samples for k in _WARNING_COUNTERS)
+                or max(r["swap_used_bytes"] for r in samples) > baseline["swap_used_bytes"]):
+            raise ValueError("warning_replay_preexisting_paging")
+        if baseline["available_memory_bytes"]-min(r["available_memory_bytes"] for r in samples) > 512*_MIB:
+            raise ValueError("warning_replay_unstable_baseline")
+        result.update(eligible=True, reason="bounded_warning_trial_eligible")
+    except (ValueError, KeyError, TypeError) as exc:
+        result["reason"] = str(exc) if re.fullmatch(r"[a-z0-9_]+", str(exc)) else "invalid_window"
+    return result
 
 
 def verify_artifact(root: Path, source: str, tree: str, digest: str) -> Path:
@@ -182,7 +275,8 @@ def sample_host(observer) -> dict:
             "swapouts_bytes": snapshot.native_memory.swapouts_bytes.value}
 
 
-def record_guard_sample(report: dict, current: dict, baseline: dict, reserve: int) -> None:
+def record_guard_sample(report: dict, current: dict, baseline: dict, reserve: int, *,
+                        warning_trial: bool = False, previous: dict | None = None) -> None:
     """Record the triggering sample *before* the guard raises; do not overwrite it."""
     for field, summary, reducer in (
             ("available_memory_bytes", "minimum_available_bytes", min),
@@ -191,11 +285,14 @@ def record_guard_sample(report: dict, current: dict, baseline: dict, reserve: in
             old = report.get(summary)
             report[summary] = reducer(old, current[field]) if type(old) is int else current[field]
     try:
-        require_host(current, baseline, reserve)
-        if current["native_pressure_level"] in (2, 4):
-            raise ValueError("native_kernel_pressure_elevated")
-        if current["native_pressure_level"] != 1 or current["native_pressure_source"] != "measured":
-            raise ValueError("native_kernel_pressure_unavailable")
+        if warning_trial:
+            require_warning_host(current, baseline, previous or baseline, reserve)
+        else:
+            require_host(current, baseline, reserve)
+            if current["native_pressure_level"] in (2, 4):
+                raise ValueError("native_kernel_pressure_elevated")
+            if current["native_pressure_level"] != 1 or current["native_pressure_source"] != "measured":
+                raise ValueError("native_kernel_pressure_unavailable")
     except ValueError:
         if report["first_guard_failure"] is None:
             report["first_guard_failure"] = current.copy()
@@ -209,8 +306,10 @@ def optional_vm_breakdown() -> dict | None:
         return None
 
 
-def execute(binary: Path, path: Path, *, observer, manager, reserve: int) -> dict:
+def execute(binary: Path, path: Path, *, observer, manager, reserve: int,
+            warning_trial: bool = False) -> dict:
     baseline = sample_host(observer)
+    previous = baseline
     report = {"status": "blocked", "reason": "not_checked", "baseline": baseline,
               "after": None, "minimum_available_bytes": baseline["available_memory_bytes"],
               "maximum_swap_bytes": baseline["swap_used_bytes"], "sampled_peak_bytes": None,
@@ -227,9 +326,11 @@ def execute(binary: Path, path: Path, *, observer, manager, reserve: int) -> dic
         allowance = value
 
     def observe():
+        nonlocal previous
         current = sample_host(observer)
         try:
-            record_guard_sample(report, current, baseline, reserve)
+            record_guard_sample(report, current, baseline, reserve, warning_trial=warning_trial, previous=previous)
+            previous = current
         except ValueError:
             if report["vm_at_stop"] is None:
                 report["vm_at_stop"] = optional_vm_breakdown()
@@ -248,7 +349,7 @@ def execute(binary: Path, path: Path, *, observer, manager, reserve: int) -> dic
         return current
 
     try:
-        record_guard_sample(report, baseline, baseline, reserve)
+        record_guard_sample(report, baseline, baseline, reserve, warning_trial=warning_trial)
         decision = manager.reserve("metadata", _METADATA_ALLOWANCE, kind=ReservationKind.TRANSIENT)
         if decision.decision is not AdmissionDecision.ADMIT:
             report["admission_refusal"] = decision.reason
@@ -288,7 +389,7 @@ def execute(binary: Path, path: Path, *, observer, manager, reserve: int) -> dic
         try:
             report["after"] = sample_host(observer)
             report["vm_after"] = optional_vm_breakdown()
-            record_guard_sample(report, report["after"], baseline, reserve)
+            record_guard_sample(report, report["after"], baseline, reserve, warning_trial=warning_trial, previous=previous)
         except (OSError, ValueError, TypeError, KeyError):
             if report["status"] == "observed":
                 report.update(status="blocked", reason="replay_post_release_observation_failed")
@@ -306,12 +407,13 @@ def preflight_window(observer, manager, *, sleep=time.sleep) -> dict:
     return manager.preview_memory_window(samples, candidate_bytes=(64*_MIB, 128*_MIB, _CHUNK))
 
 
-def probe(root: Path, *, source: str, tree: str, digest: str) -> dict:
+def probe(root: Path, *, source: str, tree: str, digest: str, warning_trial: bool = False) -> dict:
     result = {"schema": "korgis-qwen4-allocation-replay-v1", "status": "blocked",
               "reason": "not_checked", "scope": "shared_host_exploratory",
               "model_manifest_sha256": None, "model_loaded": False, "inference_exercised": False,
               "load_authorized": False, "resident_discount_applied": False,
-              "physical_upper_bound": None, "observation": None, "shadow_preflight": None}
+              "physical_upper_bound": None, "observation": None, "shadow_preflight": None,
+              "warning_trial": warning_trial, "warning_preflight": None}
     try:
         if platform.system() != "Darwin" or platform.machine() != "arm64":
             raise ValueError("apple_silicon_required")
@@ -329,14 +431,21 @@ def probe(root: Path, *, source: str, tree: str, digest: str) -> dict:
         manager = ResourceManager(settings.budget, host_observer=observer)
         window = preflight_window(observer, manager)
         result["shadow_preflight"] = window
-        if window["assessment"] != "eligible_for_existing_bounded_probe":
-            raise ValueError("shadow_preflight_not_eligible")
-        if window["recommended_probe_bytes"] != _CHUNK:
-            # The existing native protocol is fixed at 256 MiB. Never change its
-            # geometry or promote a smaller recommendation to permission.
-            raise ValueError("shadow_preflight_smaller_chunk_recommended")
+        reserve = max(2*1024**3, settings.headroom_bytes)
+        if warning_trial:
+            reserve = max(reserve, _WARNING_FLOOR)
+            warning = warning_preflight(window, reserve)
+            result["warning_preflight"] = warning
+            if not warning["eligible"]:
+                raise ValueError("warning_preflight_not_eligible")
+            manager = _WarningReplayManager(settings.budget, host_observer=observer)
+        else:
+            if window["assessment"] != "eligible_for_existing_bounded_probe":
+                raise ValueError("shadow_preflight_not_eligible")
+            if window["recommended_probe_bytes"] != _CHUNK:
+                raise ValueError("shadow_preflight_smaller_chunk_recommended")
         observation = execute(binary, path, observer=observer, manager=manager,
-                              reserve=max(2*1024**3, settings.headroom_bytes))
+                              reserve=reserve, warning_trial=warning_trial)
         result["observation"] = observation
         if not receipt.matches_file():
             raise ValueError("bundle_changed_during_replay")
@@ -353,9 +462,10 @@ def main() -> int:
     parser.add_argument("--expected-source", required=True)
     parser.add_argument("--expected-tree", required=True)
     parser.add_argument("--expected-binary-sha256", required=True)
+    parser.add_argument("--warning-trial", action="store_true", help="explicit isolated bounded warning experiment; never serving")
     args = parser.parse_args()
     result = probe(args.candidate_dir, source=args.expected_source,
-                   tree=args.expected_tree, digest=args.expected_binary_sha256)
+                   tree=args.expected_tree, digest=args.expected_binary_sha256, warning_trial=args.warning_trial)
     print(json.dumps(result, sort_keys=True))
     return 0 if result["status"] == "observed" else 2
 
