@@ -142,7 +142,7 @@ def main() -> None:
 
     p_verify = sub.add_parser(
         "verify-artifact",
-        help="Explicitly SHA-256 verify one resolved local single-file model artifact.",
+        help="Explicitly SHA-256 verify a local file or complete numbered GGUF bundle.",
     )
     p_verify.add_argument("model", help="Registry key to verify.")
     p_verify.add_argument(

@@ -11,6 +11,8 @@ import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 
+from .resources_macos_native import read_single_direct_child
+
 
 class ManagedProcess:
     def __init__(
@@ -122,6 +124,19 @@ class ManagedProcess:
             f"{self.name} did not become ready within {timeout:.0f}s. "
             f"Last error: {last_error or 'not ready'}"
         )
+
+    def backend_pid(self) -> int | None:
+        """Observe only the owned backend, never the watchdog's resource usage."""
+        process = self.process
+        if process is None or process.poll() is not None:
+            return None
+        pid = process.pid
+        if type(pid) is not int or pid <= 0:
+            return None
+        backend = read_single_direct_child(pid) if self._guard_parent_death else pid
+        if self.process is not process or process.poll() is not None:
+            return None
+        return backend
 
     def tail_logs(self) -> list[str]:
         with self._tail_lock:
