@@ -60,10 +60,12 @@ class _WarningReplayManager(ResourceManager):
         # system health. This return is only the private ledger's gate input.
         return ResourcePressure.NORMAL, max(_WARNING_FLOOR, self.budget.headroom_bytes)
 
+    _stage_cap = _METADATA_ALLOWANCE
+
     def reserve(self, reservation_id, requested_bytes, *, kind=ReservationKind.RESIDENT):
         if kind is not ReservationKind.TRANSIENT:
             raise ValueError("warning_replay_transient_only")
-        if not 0 <= requested_bytes <= _METADATA_ALLOWANCE:
+        if not 0 <= requested_bytes <= self._stage_cap:
             raise ValueError("warning_replay_stage_cap")
         with self._lock:
             if sum(r.accounted_bytes for r in self.snapshot()) + requested_bytes > _TOTAL+_METADATA_ALLOWANCE+64*_MIB:
@@ -346,7 +348,7 @@ def optional_vm_breakdown() -> dict | None:
 
 
 def execute(binary: Path, path: Path, *, observer, manager, reserve: int,
-            warning_trial: bool = False) -> dict:
+            warning_trial: bool = False, protocol=run_protocol) -> dict:
     baseline = sample_host(observer)
     previous = baseline
     report = {"status": "blocked", "reason": "not_checked", "baseline": baseline,
@@ -401,7 +403,7 @@ def execute(binary: Path, path: Path, *, observer, manager, reserve: int,
                     bufsize=0) as child:
                 channel = Channel(child, observe)
                 try:
-                    run_protocol(channel, manager, report=report, observe=observe, permit=permit,
+                    protocol(channel, manager, report=report, observe=observe, permit=permit,
                                  settle=settle_warning_stage if warning_trial else None)
                     if child.wait(timeout=5) != 0:
                         raise ValueError("replay_child_failed")

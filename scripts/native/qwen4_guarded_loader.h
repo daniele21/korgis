@@ -41,8 +41,10 @@ inline void print_footprint() {
 inline uint64_t before(const char * kind, uint64_t bytes) {
     if (!active || !bytes) return 0;
     require(owner == std::this_thread::get_id(), "unqualified allocation thread");
-    require(bytes <= single_cap && bytes <= total_cap-requested && sequence < 512,
-            "native allocation cap exceeded");
+    if (bytes > single_cap || bytes > total_cap-requested || sequence >= 512) {
+        std::cout << "{\"event\":\"native_refusal\",\"reason\":\"allocation_cap\",\"bytes\":" << bytes << "}" << std::endl;
+        throw std::runtime_error("native allocation cap exceeded");
+    }
     const auto id = ++sequence;
     std::cout << "{\"event\":\"request\",\"id\":" << id << ",\"kind\":\"" << kind
               << "\",\"bytes\":" << bytes << "}" << std::endl;

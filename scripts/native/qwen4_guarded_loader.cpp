@@ -40,6 +40,11 @@ static void load(const char * path) {
     guard::require(model && !model->no_alloc() && model->arch == LLM_ARCH_QWEN4EXP &&
                    model->has_file_only_experts() && llama_model_n_devices(model.get()) == 1,
                    "unexpected actual model placement");
+    const auto dev = llama_model_get_device(model.get(), 0);
+    guard::require(dev && (ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_GPU ||
+                   ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_IGPU) &&
+                   std::string(ggml_backend_dev_description(dev)).find("Paravirtual") == std::string::npos,
+                   "physical Metal required");
     uint64_t model_bytes = 0;
     for (const auto & [_, bytes] : model->memory_breakdown()) model_bytes += bytes;
     guard::checkpoint("model_loaded", model_bytes, 0, 0);

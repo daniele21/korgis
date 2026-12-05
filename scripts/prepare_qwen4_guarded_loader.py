@@ -22,6 +22,18 @@ def apply(root: Path) -> None:
     text = backend.read_text()
     text = '#include "korgis-guarded-loader.h"\n' + text
     text = replace_once(text, "    return buft->iface.alloc_buffer(buft, size);", """    const auto id = korgis::load_guard::before("buffer", size);
+    // The platform memory is unified; this is a second backend-local guard,
+    // never additional host capacity.
+    if (id) {
+        auto dev = ggml_backend_buft_get_device(buft);
+        if (dev && (ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_GPU ||
+                    ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_IGPU)) {
+            size_t available = 0, total = 0;
+            ggml_backend_dev_memory(dev, &available, &total);
+            korgis::load_guard::require(total && available <= total && available >= size + 128*korgis::load_guard::mib,
+                                        "device headroom unavailable");
+        }
+    }
     auto result = buft->iface.alloc_buffer(buft, size);
     if (id && result) {
         try {
@@ -39,6 +51,13 @@ def apply(root: Path) -> None:
         }
         return buft->iface.alloc_buffer_n(buft, tensors, n_tensors);""")
     text = replace_once(text, "    return device->iface.buffer_from_host_ptr(device, ptr, size, max_tensor_size);", """    const auto id = korgis::load_guard::before("mapping", size);
+    if (id && (ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_GPU ||
+                ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_IGPU)) {
+        size_t available = 0, total = 0;
+        ggml_backend_dev_memory(device, &available, &total);
+        korgis::load_guard::require(total && available <= total && available >= size + 128*korgis::load_guard::mib,
+                                    "mapped device headroom unavailable");
+    }
     auto result = device->iface.buffer_from_host_ptr(device, ptr, size, max_tensor_size);
     if (id && result) {
         try {
