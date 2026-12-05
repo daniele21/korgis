@@ -202,6 +202,12 @@ def suite(root: Path, *, source: str, tree: str, digest: str, payload: bool) -> 
         baseline = observe()
         reserve = max(2*1024**3, settings.headroom_bytes)
         require_host(baseline, baseline, reserve)
+        for mib in _SIZES:
+            case = run_case(binary, str(mib), mib*_MIB, manager=manager,
+                            observe=observe, baseline=baseline, reserve=reserve)
+            result["cases"].append(case)
+            if case["status"] != "observed":
+                raise ValueError("native_case_blocked")
         if payload:
             diagnostic, receipt = inspect_local_bundle(ArtifactVerificationStore(), _MANIFEST)
             result["bundle_diagnostic"] = diagnostic
@@ -241,13 +247,6 @@ def suite(root: Path, *, source: str, tree: str, digest: str, payload: bool) -> 
                     raise ValueError("native_case_blocked")
             if not receipt.matches_file():
                 raise ValueError("bundle_changed_during_suite")
-        else:
-            for mib in _SIZES:
-                case = run_case(binary, str(mib), mib*_MIB, manager=manager,
-                                observe=observe, baseline=baseline, reserve=reserve)
-                result["cases"].append(case)
-                if case["status"] != "observed":
-                    raise ValueError("native_case_blocked")
         result.update(status="observed", reason="diagnostic_only")
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         reason = str(exc)
@@ -261,10 +260,10 @@ def main() -> int:
     parser.add_argument("--expected-source", required=True)
     parser.add_argument("--expected-tree", required=True)
     parser.add_argument("--expected-binary-sha256", required=True)
-    parser.add_argument("--suite", choices=("synthetic","payload"), required=True)
+    parser.add_argument("--suite", choices=("synthetic","all"), required=True)
     args = parser.parse_args()
     result = suite(args.candidate_dir, source=args.expected_source, tree=args.expected_tree,
-                   digest=args.expected_binary_sha256, payload=args.suite == "payload")
+                   digest=args.expected_binary_sha256, payload=args.suite == "all")
     print(json.dumps(result, sort_keys=True))
     return 0 if result["status"] == "observed" else 2
 
