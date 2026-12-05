@@ -52,3 +52,32 @@ def test_payload_plan_checks_entire_expert_and_row_ranges():
     data["streaming_layout"]["layers"][0]["ranges"]["down"]["tensor_bytes"] = 33
     with pytest.raises(ValueError):
         q.payload_plan(data, headers)
+
+
+def test_candidate_identity_and_binary_digest_are_pinned(tmp_path):
+    import hashlib
+    binary = tmp_path / q._BIN
+    binary.write_bytes(b"fixture")
+    digest = hashlib.sha256(b"fixture").hexdigest()
+    identity = {"schema": "korgis-native-buffer-calibration-artifact-v1",
+                "korgis_checkout_commit": "a"*40, "korgis_checkout_tree": "b"*40,
+                "upstream_commit": q._UPSTREAM, "binary_sha256": digest,
+                "backend": "metal", "allowed_mib": list(q._SIZES),
+                "payload_modes": list(q._PAYLOAD), "model_loaded": False,
+                "inference_exercised": False, "load_authorized": False}
+    (tmp_path / "identity.json").write_text(json.dumps(identity))
+    assert q.verify_candidate(tmp_path, "a"*40, "b"*40, digest, payload=True) == binary
+    with pytest.raises(ValueError):
+        q.verify_candidate(tmp_path, "c"*40, "b"*40, digest, payload=True)
+    binary.write_bytes(b"changed")
+    with pytest.raises(ValueError):
+        q.verify_candidate(tmp_path, "a"*40, "b"*40, digest, payload=True)
+
+
+def test_native_guard_rejects_swap_growth():
+    host = {"derived_pressure": "normal", "available_memory_source": "measured",
+            "swap_source": "measured", "available_memory_bytes": 8*1024**3,
+            "swap_used_bytes": 0}
+    q.require_host(host, host, 2*1024**3)
+    with pytest.raises(ValueError, match="native_swap_growth"):
+        q.require_host(host | {"swap_used_bytes": 129*q._MIB}, host, 2*1024**3)
