@@ -1,0 +1,82 @@
+name: Qwen4 native buffer calibration
+on:
+  pull_request:
+    paths:
+      - "scripts/native/qwen4_buffer_calibration.cpp"
+      - ".github/workflows/qwen4-buffer-calibration.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: qwen4-buffer-calibration-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  calibrate:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ggml-org/llama.cpp
+          ref: 1579b02545274244eb159d204218d8dfab37baf0
+          path: upstream
+          persist-credentials: false
+      - name: Build isolated calibration against pinned GGML allocator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C upstream rev-parse HEAD)" = "1579b02545274244eb159d204218d8dfab37baf0"
+          cp scripts/native/qwen4_buffer_calibration.cpp upstream/src/korgis-qwen4-buffer-calibration.cpp
+          cat >> upstream/src/CMakeLists.txt <<'CMAKE'
+
+          add_executable(korgis-qwen4-buffer-calibration korgis-qwen4-buffer-calibration.cpp)
+          target_link_libraries(korgis-qwen4-buffer-calibration PRIVATE llama)
+          target_compile_features(korgis-qwen4-buffer-calibration PRIVATE cxx_std_17)
+          CMAKE
+          flags=(-DGGML_NATIVE=OFF -DGGML_METAL=OFF)
+          if [[ "$(uname -s)" == Darwin ]]; then
+            test "$(uname -m)" = arm64
+            flags=(-DGGML_NATIVE=OFF -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON)
+          fi
+          cmake -S upstream -B "$RUNNER_TEMP/qwen4-buffer-build" -DCMAKE_BUILD_TYPE=Release \
+            -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_IS_DEV=OFF \
+            -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DBUILD_SHARED_LIBS=OFF "${flags[@]}"
+          cmake --build "$RUNNER_TEMP/qwen4-buffer-build" --target korgis-qwen4-buffer-calibration --parallel 3
+      - name: Verify fixed synthetic allocation and release protocol
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/qwen4-buffer-build/bin/korgis-qwen4-buffer-calibration"
+          test -x "$bin"
+          if "$bin" cpu 33; then exit 1; fi
+          if "$bin" cpu 0; then exit 1; fi
+          mkdir "$RUNNER_TEMP/qwen4-buffer-evidence"
+          backends=(cpu)
+          if [[ "$(uname -s)" == Darwin ]]; then backends+=(metal); fi
+          for backend in "${backends[@]}"; do
+            for mib in 8 32; do
+              report="$RUNNER_TEMP/qwen4-buffer-evidence/$backend-$mib.json"
+              "$bin" "$backend" "$mib" > "$report"
+              jq -e --arg b "$backend" --argjson n "$((mib*1048576))" '
+                .schema == "korgis-native-buffer-calibration-v1" and .backend == $b and
+                .requested_bytes == $n and .backend_buffer_bytes >= $n and
+                .backend_buffer_bytes <= ($n+65536) and .copy_verified == true and
+                .model_loaded == false and .inference_exercised == false and
+                .load_authorized == false and .physical_upper_bound == null
+              ' "$report" >/dev/null
+              cat "$report"
+            done
+          done
+      - name: Retain synthetic diagnostics
+        uses: actions/upload-artifact@v4
+        with:
+          name: qwen4-buffer-calibration-${{ matrix.os }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/qwen4-buffer-evidence/*.json
+          retention-days: 7

@@ -1,0 +1,188 @@
+diff --git a/src/llama-model.h b/src/llama-model.h
+--- a/src/llama-model.h
++++ b/src/llama-model.h
+@@ -1045,8 +1045,8 @@
+     // Experimental Qwen cache-fill source. The model owns the original shard descriptors.
+     bool has_expert_file_source(const ggml_tensor * tensor) const;
+     bool has_file_only_experts() const;
+-    bool read_expert_file_source(const ggml_tensor * tensor, uint64_t expert,
+-                                 void * dst, size_t capacity) const;
++    bool read_expert_file_source(const ggml_tensor * tensor, uint64_t expert,
++                                 void * dst, size_t capacity, uint64_t count = 1) const;
+ 
+     const struct ggml_tensor * get_tensor(const char * name) const;
+ 
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -2723,8 +2723,8 @@
+     return pimpl->expert_ranges.count(tensor) != 0;
+ }
+ 
+-bool llama_model::read_expert_file_source(const ggml_tensor * tensor, uint64_t expert,
+-                                          void * dst, size_t capacity) const {
++bool llama_model::read_expert_file_source(const ggml_tensor * tensor, uint64_t expert,
++                                          void * dst, size_t capacity, uint64_t count) const {
+     const auto it = pimpl->expert_ranges.find(tensor);
+     if (it == pimpl->expert_ranges.end()) {
+         return false;
+@@ -2731,9 +2731,9 @@
+     }
+     const auto & r = it->second;
+-    const auto result = korgis::ssd::read_expert(
+-        pimpl->expert_files.data(), pimpl->expert_files.size(), r.shard,
+-        r.offset, r.bytes, r.stride, expert, dst, capacity);
+-    return result.status == korgis::ssd::read_status::ok && result.bytes == r.stride;
++    const auto result = korgis::ssd::read_experts(
++        pimpl->expert_files.data(), pimpl->expert_files.size(), r.shard,
++        r.offset, r.bytes, r.stride, expert, count, dst, capacity);
++    return result.status == korgis::ssd::read_status::ok && result.bytes == count*r.stride;
+ }
+ 
+ uint64_t llama_model::n_elements() const {
+diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -3,7 +3,10 @@
+ #include "llama-graph.h"
+ #include "llama-impl.h"
+ #include "llama-memory.h"
+-#include "llama-model.h"
++#include "llama-model.h"
++#include "korgis-expert-read-pipeline.h"
++#include <chrono>
++#include <atomic>
+ 
+ #include "ggml-cpp.h"
+ 
+@@ -383,7 +386,12 @@
+     const llama_model & source_model;
+     const bool pread_qwen;
+     std::vector<uint8_t> expert_staging;
+-    size_t logical_pread_bytes = 0;
++    size_t logical_pread_bytes = 0;
++    size_t logical_read_ranges = 0;
++    size_t expert_slabs_read = 0;
++    std::atomic<uint64_t> read_us{0};
++    uint64_t upload_us = 0;
++    std::unique_ptr<korgis::ssd::read_pipeline> read_pipeline;
+     int32_t n_expert_used;
+ 
+     stats stats_small; // up to 8 tokens per ubatch
+@@ -504,7 +512,23 @@
+                 devices[id].host_bytes += bytes;
+             }
+         }
+-        expert_staging.resize(staging_bytes);
++        const char * pipeline_mode = std::getenv("KORGIS_QWEN_IO_PIPELINE");
++        if (pread_qwen && pipeline_mode && strcmp(pipeline_mode, "0") != 0 &&
++                strcmp(pipeline_mode, "1") != 0) {
++            throw std::runtime_error("KORGIS_QWEN_IO_PIPELINE must be 0 or 1");
++        }
++        if (staging_bytes && pipeline_mode && strcmp(pipeline_mode, "1") == 0) {
++            size_t workers = 1;
++            if (const char * value = std::getenv("KORGIS_QWEN_IO_WORKERS")) {
++                if (strcmp(value, "1") == 0) workers = 1;
++                else if (strcmp(value, "2") == 0) workers = 2;
++                else if (strcmp(value, "4") == 0) workers = 4;
++                else throw std::runtime_error("KORGIS_QWEN_IO_WORKERS must be 1, 2 or 4");
++            }
++            read_pipeline = std::make_unique<korgis::ssd::read_pipeline>(staging_bytes, workers);
++        } else {
++            expert_staging.resize(staging_bytes);
++        }
+         if (groups.empty()) {
+             if (pread_qwen) {
+                 throw std::runtime_error("Qwen cache pread requires at least one cache group");
+@@ -986,8 +1010,47 @@
+         for (size_t ip = 0; ip < l.experts.size(); ++ip) {
+             const ggml_tensor * w    = l.experts[ip];
+             ggml_tensor       * bank = g.banks[ip];
+-            const size_t expert_size = w->nb[2];
+-            for (size_t i = 0; i < fills.size();) {
++            const size_t expert_size = w->nb[2];
++            if (read_pipeline) {
++                const auto chunks = korgis::ssd::coalesce_fills(
++                    fills, read_pipeline->capacity()/expert_size);
++                using clock = std::chrono::steady_clock;
++                const bool ok = read_pipeline->run(chunks,
++                    [&](const korgis::ssd::expert_chunk & c, void * staging, size_t capacity) {
++                        const auto start = clock::now();
++                        const bool success = source_model.read_expert_file_source(
++                            w, c.expert, staging, capacity, c.count);
++                        read_us.fetch_add(std::chrono::duration_cast<std::chrono::microseconds>(clock::now() - start).count(), std::memory_order_relaxed);
++                        return success;
++                    },
++                    [&](const korgis::ssd::expert_chunk & c, const void * staging) {
++                        const auto start = clock::now();
++                        const size_t nbytes = c.count*expert_size;
++                        ggml_backend_tensor_set_async(backend, bank, staging, c.slot*expert_size, nbytes);
++                        for (int k = 0; k < LLAMA_MOE_CACHE_SCALE_COUNT; ++k) {
++                            if (ggml_tensor * scale_bank = g.scale_banks[ip][k]) {
++                                const int64_t rows = g.scale_rows[ip][k];
++                                const size_t scale_size = rows*sizeof(float);
++                                ggml_backend_tensor_set_async(backend, scale_bank,
++                                    l.scales[ip][k].data() + c.expert*rows, c.slot*scale_size, c.count*scale_size);
++                                bytes += c.count*scale_size;
++                            }
++                        }
++                        // A different slab can be read concurrently; the current
++                        // slab and its destination slots must stay valid until sync.
++                        ggml_backend_synchronize(backend);
++                        upload_us += std::chrono::duration_cast<std::chrono::microseconds>(clock::now() - start).count();
++                        logical_pread_bytes += nbytes;
++                        logical_read_ranges++;
++                        expert_slabs_read += c.count;
++                        bytes += nbytes;
++                    });
++                if (!ok) {
++                    GGML_ABORT("Qwen cache pread pipeline failed");
++                }
++                continue;
++            }
++            for (size_t i = 0; i < fills.size();) {
+                 size_t n = 1;
+                 while (i + n < fills.size() && fills[i + n].expert == fills[i].expert + (int32_t) n && fills[i + n].slot == fills[i].slot + (int32_t) n) {
+                     n++;
+@@ -1004,7 +1067,9 @@
+                             fill.slot*expert_size, expert_size);
+                         // Staging must not be overwritten while Metal still consumes it.
+                         ggml_backend_synchronize(backend);
+-                        logical_pread_bytes += expert_size;
++                        logical_pread_bytes += expert_size;
++                        logical_read_ranges++;
++                        expert_slabs_read++;
+                     }
+                 } else {
+                     ggml_backend_tensor_set_async(backend, bank, (const uint8_t *) w->data + fills[i].expert*expert_size, fills[i].slot*expert_size, n*expert_size);
+@@ -1046,8 +1111,11 @@
+         log("ubatch <= 8", stats_small);
+         log("ubatch  > 8", stats_large);
+         if (pread_qwen) {
+-            LLAMA_LOG_INFO("korgis_qwen_cache_pread: logical_bytes = %zu, staging_bytes = %zu (strict cache graph; host mappings retained)\n",
+-                logical_pread_bytes, expert_staging.size());
++            LLAMA_LOG_INFO("korgis_qwen_cache_pread: logical_bytes = %zu, staging_bytes = %zu, read_ranges = %zu, expert_slabs = %zu, pipeline = %d, workers = %zu, cumulative_read_us = %llu, upload_us = %llu, file_only = %d\n",
++                logical_pread_bytes, read_pipeline ? read_pipeline->staging_bytes() : expert_staging.size(),
++                logical_read_ranges, expert_slabs_read, int(bool(read_pipeline)),
++                read_pipeline ? read_pipeline->worker_count() : 0,
++                (unsigned long long) read_us.load(std::memory_order_relaxed), (unsigned long long) upload_us, int(source_model.has_file_only_experts()));
+         }
+         if (stats_copy.hits > 0) {
+             LLAMA_LOG_INFO("llama_moe_cache: large batches: %zu experts copied from the cache, %.2f MiB\n", stats_copy.hits, stats_copy.bytes/1024.0/1024.0);
+@@ -1171,8 +1239,12 @@
+             res[ggml_backend_buffer_get_type(d.buf.get())] += d.buf_size;
+         }
+     }
+-    if (pimpl->buf_host) {
+-        res[ggml_backend_buffer_get_type(pimpl->buf_host.get())] += pimpl->buf_host_size;
+-    }
+-    return res;
++    if (pimpl->buf_host) {
++        res[ggml_backend_buffer_get_type(pimpl->buf_host.get())] += pimpl->buf_host_size;
++    }
++    if (pimpl->pread_qwen) {
++        res[ggml_backend_cpu_buffer_type()] += pimpl->read_pipeline ?
++            pimpl->read_pipeline->staging_bytes() : pimpl->expert_staging.size();
++    }
++    return res;
+ }

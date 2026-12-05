@@ -40,20 +40,36 @@ def capture_verified_runtime_identity(
 ) -> RuntimeIdentitySnapshot | None:
     """Attach identity once when artifact + backend evidence is strong enough."""
     cfg: Mapping[str, Any] = getattr(runtime, "cfg", {})
-    logical_id = str(cfg.get("model_id") or cfg.get("model") or runtime.key)
-    sha256, size_bytes = _verified_artifact_evidence(
-        cfg,
-        store=verification_store,
-    )
-    if sha256 is None:
+    artifact = resolve_verified_artifact_identity(runtime, store=verification_store)
+    if artifact is None:
         return None
-
     backend = resolve_backend_identity(runtime)
     if backend is None or backend.version is None:
         return None
 
+    return build_and_attach_runtime_identity(
+        runtime,
+        artifact_key=artifact.stable_key(),
+        backend=backend,
+        hardware=local_hardware_profile(
+            total_memory_bytes=total_memory_bytes,
+            accelerator=accelerator,
+        ),
+        resolved_config=cfg,
+    )
+
+
+def resolve_verified_artifact_identity(
+    runtime: Any, *, store: ArtifactVerificationStore | None = None,
+) -> ArtifactIdentity | None:
+    """Canonical current identity shared by capture and public evidence."""
+    cfg: Mapping[str, Any] = getattr(runtime, "cfg", {})
+    logical_id = str(cfg.get("model_id") or cfg.get("model") or runtime.key)
+    sha256, size_bytes = _verified_artifact_evidence(cfg, store=store)
+    if sha256 is None:
+        return None
     source_kind = _source_kind(cfg.get("model_source"))
-    artifact = ArtifactIdentity(
+    return ArtifactIdentity(
         logical_id=logical_id,
         source_kind=source_kind,
         source_ref=logical_id,
@@ -65,17 +81,6 @@ def capture_verified_runtime_identity(
         sha256=sha256,
         size_bytes=size_bytes,
         verification=VerificationState.VERIFIED,
-    )
-
-    return build_and_attach_runtime_identity(
-        runtime,
-        artifact_key=artifact.stable_key(),
-        backend=backend,
-        hardware=local_hardware_profile(
-            total_memory_bytes=total_memory_bytes,
-            accelerator=accelerator,
-        ),
-        resolved_config=cfg,
     )
 
 

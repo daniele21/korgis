@@ -1,0 +1,292 @@
+diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -392,13 +392,21 @@
+     size_t completed_wave_copies = 0;
+     int32_t pending_wave_layer = -1;
+     std::vector<int32_t> pending_wave_ids;
+-    std::vector<uint8_t> expert_staging;
+-    size_t logical_pread_bytes = 0;
+-    size_t logical_read_ranges = 0;
+-    size_t expert_slabs_read = 0;
+-    std::atomic<uint64_t> read_us{0};
+-    uint64_t upload_us = 0;
+-    std::unique_ptr<korgis::ssd::read_pipeline> read_pipeline;
++    std::vector<uint8_t> expert_staging;
++    size_t accounted_staging_bytes = 0;
++    std::atomic<size_t> logical_pread_bytes{0};
++    std::atomic<size_t> logical_read_ranges{0};
++    std::atomic<size_t> expert_slabs_read{0};
++    std::atomic<uint64_t> read_us{0};
++    uint64_t upload_us = 0;
++    const ggml_tensor * lookahead_weight = nullptr;
++    korgis::ssd::selected_range lookahead_range{};
++    size_t lookahead_bytes = 0;
++    size_t lookahead_jobs = 0;
++    size_t prefetched_bytes = 0;
++    std::atomic<size_t> prefetch_reused_bytes{0};
++    uint64_t prefetch_wait_us = 0;
++    std::unique_ptr<korgis::ssd::read_pipeline> read_pipeline;
+     int32_t n_expert_used;
+ 
+     stats stats_small; // up to 8 tokens per ubatch
+@@ -509,11 +517,12 @@
+                 }
+                 continue;
+             }
+-            if (pread_qwen && !no_alloc) {
+-                for (const auto * t : experts) {
+-                    // One reusable slab, independent of cache size or batch size.
+-                    constexpr size_t staging_limit = 64ull * 1024 * 1024;
+-                    if (!source_model.has_expert_file_source(t) || !t->nb[2] || t->nb[2] > staging_limit) {
++            if (pread_qwen) {
++                for (const auto * t : experts) {
++                    // Same serialized stride geometry for no_alloc and real builds.
++                    constexpr size_t staging_limit = korgis::ssd::read_pipeline::budget;
++                    if ((!no_alloc && !source_model.has_expert_file_source(t)) ||
++                            !t->nb[2] || t->nb[2] > staging_limit) {
+                         throw std::runtime_error("Qwen cache pread: unsupported source or staging size");
+                     }
+                     staging_bytes = std::max(staging_bytes, t->nb[2]);
+@@ -541,18 +550,36 @@
+                 strcmp(pipeline_mode, "1") != 0) {
+             throw std::runtime_error("KORGIS_QWEN_IO_PIPELINE must be 0 or 1");
+         }
+-        if (staging_bytes && pipeline_mode && strcmp(pipeline_mode, "1") == 0) {
+-            size_t workers = 1;
+-            if (const char * value = std::getenv("KORGIS_QWEN_IO_WORKERS")) {
+-                if (strcmp(value, "1") == 0) workers = 1;
+-                else if (strcmp(value, "2") == 0) workers = 2;
+-                else if (strcmp(value, "4") == 0) workers = 4;
+-                else throw std::runtime_error("KORGIS_QWEN_IO_WORKERS must be 1, 2 or 4");
+-            }
+-            read_pipeline = std::make_unique<korgis::ssd::read_pipeline>(staging_bytes, workers);
+-        } else {
+-            expert_staging.resize(staging_bytes);
+-        }
++        const bool pipelined = staging_bytes && pipeline_mode && strcmp(pipeline_mode, "1") == 0;
++        const char * ahead_mode = std::getenv("KORGIS_QWEN_WAVE_LOOKAHEAD");
++        if (pread_qwen && ahead_mode && strcmp(ahead_mode, "0") != 0 && strcmp(ahead_mode, "1") != 0) {
++            throw std::runtime_error("KORGIS_QWEN_WAVE_LOOKAHEAD must be 0 or 1");
++        }
++        if (pread_qwen && ahead_mode && strcmp(ahead_mode, "1") == 0) {
++            if (!compact_prefill || !pipelined) {
++                throw std::runtime_error("Qwen wave lookahead requires compact prefill and I/O pipeline");
++            }
++            // Reserve inside the existing expert staging ceiling, not in addition.
++            lookahead_bytes = std::min<size_t>(16ull*1024*1024,
++                korgis::ssd::read_pipeline::budget-staging_bytes);
++            if (!lookahead_bytes) {
++                throw std::runtime_error("Qwen wave lookahead has no staging headroom");
++            }
++        }
++        if (pipelined) {
++            size_t workers = 1;
++            if (const char * value = std::getenv("KORGIS_QWEN_IO_WORKERS")) {
++                if (strcmp(value, "1") == 0) workers = 1;
++                else if (strcmp(value, "2") == 0) workers = 2;
++                else if (strcmp(value, "4") == 0) workers = 4;
++                else throw std::runtime_error("KORGIS_QWEN_IO_WORKERS must be 1, 2 or 4");
++            }
++            accounted_staging_bytes = korgis::ssd::read_pipeline::layout(staging_bytes, workers, lookahead_bytes).bytes();
++            if (!no_alloc) read_pipeline = std::make_unique<korgis::ssd::read_pipeline>(staging_bytes, workers, lookahead_bytes);
++        } else {
++            accounted_staging_bytes = staging_bytes;
++            if (!no_alloc) expert_staging.resize(staging_bytes);
++        }
+         if (groups.empty()) {
+             if (pread_qwen) {
+                 throw std::runtime_error("Qwen cache pread requires at least one cache group");
+@@ -967,7 +994,20 @@
+         return n;
+     }
+ 
+-    bool copy(ggml_backend_t backend, const ggml_tensor * src, ggml_tensor * dst, ggml_cgraph * graph) {
++    bool read_selected(const ggml_tensor * weight, size_t first, size_t count, void * dst, size_t capacity) {
++        const auto start = std::chrono::steady_clock::now();
++        const bool ok = source_model.read_expert_file_source(weight, first, dst, capacity, count);
++        read_us.fetch_add(std::chrono::duration_cast<std::chrono::microseconds>(
++            std::chrono::steady_clock::now()-start).count(), std::memory_order_relaxed);
++        if (ok) {
++            logical_pread_bytes.fetch_add(count*weight->nb[2], std::memory_order_relaxed);
++            logical_read_ranges.fetch_add(1, std::memory_order_relaxed);
++            expert_slabs_read.fetch_add(count, std::memory_order_relaxed);
++        }
++        return ok;
++    }
++
++    bool copy(ggml_backend_t backend, const ggml_tensor * src, ggml_tensor * dst, ggml_cgraph * graph) {
+         const auto it = layer_of.find(src);
+         const auto wi = wave_of.find(src);
+         const bool is_wave = wi != wave_of.end();
+@@ -1026,8 +1066,10 @@
+         ggml_backend_tensor_get_async(backend, sel, ids.data(), 0, ggml_nbytes(sel));
+         ggml_backend_synchronize(backend);
+ 
+-        const size_t original_routes = ids.size();
+-        if (is_wave) {
++        const size_t original_routes = ids.size();
++        std::vector<int32_t> next_wave;
++        const auto reused_before = prefetch_reused_bytes.load(std::memory_order_relaxed);
++        if (is_wave) {
+             if (completed_wave_copies >= expected_wave_copies ||
+                     (wave == 0 && pending_wave_layer != -1) ||
+                     (wave == 1 && (pending_wave_layer != il || pending_wave_ids != ids))) {
+@@ -1041,10 +1083,18 @@
+             // planning/overwriting any cache slot. Only selected IDs are read.
+             const auto planned = korgis::ssd::plan_expert_waves(
+                 ids, static_cast<uint32_t>(g.ref[0]->ne[2]), static_cast<uint32_t>(g.n_slots));
+-            if (planned.size() > 2) GGML_ABORT("Qwen compact prefill: too many waves");
+-            ids = wave < static_cast<int32_t>(planned.size()) ?
+-                planned[wave].experts : std::vector<int32_t>{};
+-        }
++            if (planned.size() > 2) GGML_ABORT("Qwen compact prefill: too many waves");
++            if (wave == 0 && lookahead_bytes && planned.size() == 2) next_wave = planned[1].experts;
++            ids = wave < static_cast<int32_t>(planned.size()) ?
++                planned[wave].experts : std::vector<int32_t>{};
++            if (wave == 1 && lookahead_weight) {
++                const auto start = std::chrono::steady_clock::now();
++                if (!read_pipeline->wait_lookahead()) GGML_ABORT("Qwen wave lookahead read failed");
++                prefetch_wait_us += std::chrono::duration_cast<std::chrono::microseconds>(
++                    std::chrono::steady_clock::now()-start).count();
++                prefetched_bytes += lookahead_range.count*lookahead_weight->nb[2];
++            }
++        }
+ 
+         if (trace != nullptr) {
+             write_trace(il, n_used);
+@@ -1087,11 +1137,16 @@
+                 using clock = std::chrono::steady_clock;
+                 const bool ok = read_pipeline->run(chunks,
+                     [&](const korgis::ssd::expert_chunk & c, void * staging, size_t capacity) {
+-                        const auto start = clock::now();
+-                        const bool success = source_model.read_expert_file_source(
+-                            w, c.expert, staging, capacity, c.count);
+-                        read_us.fetch_add(std::chrono::duration_cast<std::chrono::microseconds>(clock::now() - start).count(), std::memory_order_relaxed);
+-                        return success;
++                        auto read = [&](size_t first, size_t count, void * dst, size_t cap) {
++                            return read_selected(w, first, count, dst, cap);
++                        };
++                        if (w != lookahead_weight) return read(c.expert, c.count, staging, capacity);
++                        size_t reused = 0;
++                        const bool ok = korgis::ssd::read_with_lookahead(c.expert, c.count, expert_size,
++                            staging, capacity, lookahead_range, read_pipeline->lookahead_data(),
++                            read_pipeline->lookahead_capacity(), reused, read);
++                        if (ok) prefetch_reused_bytes.fetch_add(reused, std::memory_order_relaxed);
++                        return ok;
+                     },
+                     [&](const korgis::ssd::expert_chunk & c, const void * staging) {
+                         const auto start = clock::now();
+@@ -1110,10 +1165,7 @@
+                         // slab and its destination slots must stay valid until sync.
+                         ggml_backend_synchronize(backend);
+                         upload_us += std::chrono::duration_cast<std::chrono::microseconds>(clock::now() - start).count();
+-                        logical_pread_bytes += nbytes;
+-                        logical_read_ranges++;
+-                        expert_slabs_read += c.count;
+-                        bytes += nbytes;
++                        bytes += nbytes;
+                     });
+                 if (!ok) {
+                     GGML_ABORT("Qwen cache pread pipeline failed");
+@@ -1128,8 +1180,8 @@
+                 if (pread_qwen) {
+                     for (size_t j = i; j < i + n; ++j) {
+                         const auto & fill = fills[j];
+-                        if (!source_model.read_expert_file_source(w, fill.expert,
+-                                expert_staging.data(), expert_staging.size())) {
++                        if (!read_selected(w, fill.expert, 1,
++                                expert_staging.data(), expert_staging.size())) {
+                             // The LRU plan has already reserved slots. Never continue with a partial fill.
+                             GGML_ABORT("Qwen cache pread failed");
+                         }
+@@ -1137,9 +1189,7 @@
+                             fill.slot*expert_size, expert_size);
+                         // Staging must not be overwritten while Metal still consumes it.
+                         ggml_backend_synchronize(backend);
+-                        logical_pread_bytes += expert_size;
+-                        logical_read_ranges++;
+-                        expert_slabs_read++;
++                        // read_selected accounts logical file reads, not uploads.
+                     }
+                 } else {
+                     ggml_backend_tensor_set_async(backend, bank, (const uint8_t *) w->data + fills[i].expert*expert_size, fills[i].slot*expert_size, n*expert_size);
+@@ -1176,11 +1226,41 @@
+             }
+             ggml_backend_tensor_set_async(backend, dst, masked.data(), 0, ggml_nbytes(dst));
+             ggml_backend_synchronize(backend); // snapshot has local lifetime
+-            ++completed_wave_copies;
+-            if (wave == 1) {
+-                pending_wave_layer = -1;
+-                pending_wave_ids.clear();
+-            }
++            ++completed_wave_copies;
++            if (wave == 1) {
++                if (lookahead_weight) {
++                    if (prefetch_reused_bytes.load(std::memory_order_relaxed)-reused_before !=
++                            lookahead_range.count*lookahead_weight->nb[2]) {
++                        GGML_ABORT("Qwen wave lookahead was not fully consumed");
++                    }
++                    read_pipeline->clear_lookahead();
++                    lookahead_weight = nullptr;
++                    lookahead_range = {};
++                }
++                pending_wave_layer = -1;
++                pending_wave_ids.clear();
++            } else if (!next_wave.empty()) {
++                // Inspect canonical residency AFTER wave 0's complete plan.
++                // No changes to banks/maps from the worker. Selected wave 1
++                // hits are excluded and stay pinned by the next LRU plan.
++                std::vector<int32_t> missing;
++                for (int32_t id : next_wave) {
++                    if (canonical[id] < 0 || canonical[id] >= g.n_slots) missing.push_back(id);
++                }
++                for (const auto * w : l.experts) {
++                    const auto range = korgis::ssd::first_selected_run(missing, lookahead_bytes/w->nb[2]);
++                    if (!range.count) continue;
++                    lookahead_weight = w;
++                    lookahead_range = range;
++                    // The callback returns and the GPU executes wave 0 while
++                    // the pool reads this selected contiguous projection range.
++                    read_pipeline->start_lookahead([this, w, range](void * dst, size_t cap) {
++                        return read_selected(w, range.first, range.count, dst, cap);
++                    });
++                    ++lookahead_jobs;
++                    break;
++                }
++            }
+         } else {
+             // the next copy synchronizes the backend before it changes the slot map again
+             ggml_backend_tensor_set_async(backend, dst, l.slot_map->data, 0, ggml_nbytes(l.slot_map));
+@@ -1202,6 +1282,6 @@
+         log("ubatch  > 8", stats_large);
+         if (pread_qwen) {
+             LLAMA_LOG_INFO("korgis_qwen_cache_pread: logical_bytes = %zu, staging_bytes = %zu, read_ranges = %zu, expert_slabs = %zu, pipeline = %d, workers = %zu, cumulative_read_us = %llu, upload_us = %llu, file_only = %d\n",
+-                logical_pread_bytes, read_pipeline ? read_pipeline->staging_bytes() : expert_staging.size(),
+-                logical_read_ranges, expert_slabs_read, int(bool(read_pipeline)),
++                logical_pread_bytes.load(std::memory_order_relaxed), accounted_staging_bytes,
++                logical_read_ranges.load(std::memory_order_relaxed), expert_slabs_read.load(std::memory_order_relaxed), int(bool(read_pipeline)),
+                 read_pipeline ? read_pipeline->worker_count() : 0,
+@@ -1208,5 +1288,10 @@
+-                (unsigned long long) read_us.load(std::memory_order_relaxed), (unsigned long long) upload_us, int(source_model.has_file_only_experts()));
+-        }
++                (unsigned long long) read_us.load(std::memory_order_relaxed), (unsigned long long) upload_us, int(source_model.has_file_only_experts()));
++            if (lookahead_bytes) {
++                LLAMA_LOG_INFO("korgis_qwen_wave_lookahead: reserved_bytes = %zu, jobs = %zu, prefetched_bytes = %zu, reused_bytes = %zu, wait_us = %llu\n",
++                    lookahead_bytes, lookahead_jobs, prefetched_bytes, prefetch_reused_bytes.load(std::memory_order_relaxed),
++                    (unsigned long long) prefetch_wait_us);
++            }
++        }
+         if (stats_copy.hits > 0) {
+             LLAMA_LOG_INFO("llama_moe_cache: large batches: %zu experts copied from the cache, %.2f MiB\n", stats_copy.hits, stats_copy.bytes/1024.0/1024.0);
+         }
+@@ -1441,8 +1526,7 @@
+         res[ggml_backend_buffer_get_type(pimpl->buf_host.get())] += pimpl->buf_host_size;
+     }
+     if (pimpl->pread_qwen) {
+-        res[ggml_backend_cpu_buffer_type()] += pimpl->read_pipeline ?
+-            pimpl->read_pipeline->staging_bytes() : pimpl->expert_staging.size();
++        res[ggml_backend_cpu_buffer_type()] += pimpl->accounted_staging_bytes;
+     }
+     return res;
+ }

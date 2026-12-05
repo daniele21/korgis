@@ -1,0 +1,424 @@
+diff --git a/src/llama-model-loader.h b/src/llama-model-loader.h
+--- a/src/llama-model-loader.h
++++ b/src/llama-model-loader.h
+@@ -81,7 +81,15 @@
+     bool use_direct_io = false;
+     bool check_tensors;
+     bool no_alloc;
+-    bool load_mtp;
++    bool load_mtp;
++
++    // Opt-in native candidate: routed weights have metadata but no payload buffer.
++    bool file_only_experts = false;
++    std::set<std::string> file_only_names;
++    bool is_file_only(const ggml_tensor * t) const {
++        return t && file_only_names.count(ggml_get_name(t)) != 0;
++    }
++    void release_file_only_mappings();
+ 
+     // handle TENSOR_READ_LAZY
+     // use case: keep PLE / engrams embd tensors on disk, read them on demand
+@@ -149,8 +157,9 @@
+     // lazy tensors need dedicated context
+     struct ctx_key {
+         ggml_backend_buffer_type_t buft;
+-        bool lazy;
+-    };
++        bool lazy;
++        bool file_only;
++    };
+ 
+     struct ctx_key_comparator {
+         bool operator()(const ctx_key & lhs, const ctx_key & rhs) const {
+@@ -157,4 +166,9 @@
+-            if (lhs.lazy != rhs.lazy) {
++            // Keep the file-only context last: resident range construction must
++            // still see its tensors while moving other contexts to the model.
++            if (lhs.file_only != rhs.file_only) {
++                return lhs.file_only < rhs.file_only;
++            }
++            if (lhs.lazy != rhs.lazy) {
+                 return lhs.lazy < rhs.lazy;
+             }
+             return strcmp(ggml_backend_buft_name(lhs.buft), ggml_backend_buft_name(rhs.buft)) < 0;
+diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
+--- a/src/llama-model-loader.cpp
++++ b/src/llama-model-loader.cpp
+@@ -1214,10 +1214,11 @@
+         const llama_hparams & hparams, const buft_list_t * buft_list_cpu, const buft_list_t * buft_list_input, const buft_list_t * buft_list_output,
+         const buft_list_t * buft_list_layer, const LLM_TN_IMPL & tn, const std::initializer_list<int64_t> & ne, int flags) {
+     // set below, before buft_for_tensor() runs
+-    bool is_lazy = false;
+-
+-    auto ctx_for_buft = [&](ggml_backend_buffer_type_t buft) -> ggml_context * {
+-        const ctx_key key { buft, is_lazy };
++    bool is_lazy = false;
++    bool is_streamed = false;
++
++    auto ctx_for_buft = [&](ggml_backend_buffer_type_t buft) -> ggml_context * {
++        const ctx_key key { buft, is_lazy, is_streamed };
+ 
+         auto it = ctx_map.find(key);
+         if (it == ctx_map.end()) {
+@@ -1516,14 +1517,28 @@
+         }
+     }
+ 
+-    GGML_ASSERT(ggml_nbytes(&t_meta) == ggml_nbytes(cur));
+-
+-    ggml_backend_buffer_type_t buft = buft_for_tensor(&t_meta);
+-    if (buft == nullptr) {
+-        return nullptr;
+-    }
+-
+-    ggml_context * ctx = ctx_for_buft(buft);
++    GGML_ASSERT(ggml_nbytes(&t_meta) == ggml_nbytes(cur));
++
++    ggml_backend_buffer_type_t buft = buft_for_tensor(&t_meta);
++    if (buft == nullptr) {
++        return nullptr;
++    }
++
++    if (file_only_experts && tn.suffix && strcmp(tn.suffix, "weight") == 0 &&
++            (tn.tensor == LLM_TENSOR_FFN_GATE_EXPS || tn.tensor == LLM_TENSOR_FFN_UP_EXPS ||
++             tn.tensor == LLM_TENSOR_FFN_GATE_UP_EXPS || tn.tensor == LLM_TENSOR_FFN_DOWN_EXPS)) {
++        if (is_lazy || buft != ggml_backend_cpu_buffer_type() ||
++                !ggml_is_contiguous(&t_meta) || !ggml_are_same_shape(&t_meta, cur) ||
++                t_meta.ne[2] <= 0 || t_meta.ne[3] != 1 || (flags & TENSOR_DUPLICATED)) {
++            throw std::runtime_error("Qwen file-only expert requires unrepacked contiguous CPU weight metadata");
++        }
++        is_streamed = true;
++        if (!file_only_names.insert(tn.str()).second) {
++            throw std::runtime_error("Qwen file-only expert is duplicated");
++        }
++    }
++
++    ggml_context * ctx = ctx_for_buft(buft);
+ 
+     // if duplicated, check if the original tensor was allocated in the same buffer type context and avoid creating a new one
+     if (flags & TENSOR_DUPLICATED) {
+@@ -1714,7 +1729,47 @@
+     return sub_ranges(merge_ranges(std::move(own_ranges)), merge_ranges(std::move(other)));
+ }
+ 
+-void llama_model_loader::unmap_weight(const llama_tensor_weight & w) const {
++void llama_model_loader::release_file_only_mappings() {
++    if (!file_only_experts) {
++        return;
++    }
++    // Validate all stored tensor spans before releasing pages. Never unmap
++    // an alias or a boundary page shared with another tensor.
++    struct span { size_t begin; size_t end; };
++    size_t streamed_bytes = 0;
++    for (uint32_t idx = 0; idx < files.size(); ++idx) {
++        std::vector<span> spans;
++        for (const auto & [name, w] : weights_map) {
++            if (w.idx == idx) {
++                spans.push_back({w.offs, w.offs + ggml_nbytes(w.tensor)});
++            }
++        }
++        std::sort(spans.begin(), spans.end(), [](const span & a, const span & b) { return a.begin < b.begin; });
++        size_t prior_end = 0;
++        for (const span & s : spans) {
++            if (s.begin < prior_end || s.end < s.begin) {
++                throw std::runtime_error("Qwen file-only mode rejects overlapping GGUF tensor spans");
++            }
++            prior_end = s.end;
++        }
++    }
++    for (const auto & name : file_only_names) {
++        const auto & w = require_weight(name.c_str());
++        // load_all_data already releases the unused file prefix/suffix.
++        // Intersect with the retained interval; unmap_fragment aligns inward.
++        const auto & used = mmaps_used.at(w.idx);
++        const size_t begin = std::max(w.offs, used.first);
++        const size_t end = std::min(w.offs + ggml_nbytes(w.tensor), used.second);
++        if (begin < end) {
++            mappings.at(w.idx)->unmap_fragment(begin, end, true);
++        }
++        streamed_bytes += ggml_nbytes(w.tensor);
++    }
++    LLAMA_LOG_INFO("korgis_qwen_file_only: %zu tensors, %zu payload bytes omitted from resident buffers\n",
++        file_only_names.size(), streamed_bytes);
++}
++
++void llama_model_loader::unmap_weight(const llama_tensor_weight & w) const {
+     if (!use_mmap) { return; }
+     mappings.at(w.idx)->unmap_fragment(w.offs, w.offs + ggml_nbytes(w.tensor));
+ }
+@@ -1888,9 +1943,17 @@
+             }
+         }
+ 
+-        size_t n_size = ggml_nbytes(cur);
+-
+-        const bool from_mapping = use_mmap || lazy.has(cur);
++        size_t n_size = ggml_nbytes(cur);
++        if (is_file_only(cur)) {
++            if (!cur->buffer || cur->data || ggml_backend_buffer_get_size(cur->buffer) != 0) {
++                throw std::runtime_error("Qwen file-only expert unexpectedly has a payload buffer");
++            }
++            // Account for progress, not physical bytes read.
++            size_done += n_size;
++            continue;
++        }
++
++        const bool from_mapping = use_mmap || lazy.has(cur);
+ 
+         if (from_mapping) {
+             const auto & mapping = mappings.at(weight->idx);
+diff --git a/src/llama-model.h b/src/llama-model.h
+--- a/src/llama-model.h
++++ b/src/llama-model.h
+@@ -1043,7 +1043,8 @@
+     bool has_tensor_overrides() const;
+ 
+     // Experimental Qwen cache-fill source. The model owns the original shard descriptors.
+-    bool has_expert_file_source(const ggml_tensor * tensor) const;
++    bool has_expert_file_source(const ggml_tensor * tensor) const;
++    bool has_file_only_experts() const;
+     bool read_expert_file_source(const ggml_tensor * tensor, uint64_t expert,
+                                  void * dst, size_t capacity) const;
+ 
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -1461,7 +1461,8 @@
+         size_t stride;
+     };
+     std::vector<int> expert_files;
+-    std::map<const ggml_tensor *, expert_file_range> expert_ranges;
++    std::map<const ggml_tensor *, expert_file_range> expert_ranges;
++    bool file_only_experts = false;
+ 
+     uint64_t n_elements = 0;
+ 
+@@ -1886,7 +1887,19 @@
+         }
+     }
+ 
+-    const char * load_mode_name = params.load_mode == LLAMA_LOAD_MODE_AUTO
++    // This opt-in belongs exclusively to the experimental patched binary.
++    // no_alloc remains conservative and never produces a resident discount.
++    const char * file_only = std::getenv("KORGIS_QWEN_FILE_ONLY");
++    if (arch == LLM_ARCH_QWEN4EXP && file_only && strcmp(file_only, "0") != 0 && !ml.no_alloc) {
++        if (strcmp(file_only, "1") != 0 || !ml.use_mmap || use_mlock ||
++                params.load_mode != LLAMA_LOAD_MODE_MMAP || ml.lazy.mode == LLAMA_LAZY_MODE_OFF ||
++                ml.check_tensors || ml.load_mtp || ml.files.empty() || params.use_extra_bufts) {
++            throw std::runtime_error("Qwen file-only requires explicit mmap/lazy, no repack, no mlock, no MTP and local weights");
++        }
++        ml.file_only_experts = true;
++    }
++
++    const char * load_mode_name = params.load_mode == LLAMA_LOAD_MODE_AUTO
+         ? llama_load_mode_name(ml.use_mmap ? LLAMA_LOAD_MODE_MMAP : LLAMA_LOAD_MODE_NONE)
+         : llama_load_mode_name(params.load_mode);
+ 
+@@ -2058,7 +2071,21 @@
+         // a lazy context is mapped whatever the load mode, but the memory-fit pass maps nothing
+         const bool is_lazy_mapped = ctx_key.lazy && !ml.no_alloc;
+ 
+-        if ((ml.use_mmap || is_lazy_mapped) && use_mmap_buffer && buffer_from_host_ptr_supported && is_default_buft) {
++        if (ctx_key.file_only) {
++            // Metadata only: the existing zero-sized ggml buffer represents
++            // placement for cache grouping, never readable tensor storage.
++            ggml_backend_buffer_t buf = ggml_backend_buft_alloc_buffer(buft, 0);
++            if (!buf) {
++                throw std::runtime_error("Qwen file-only metadata buffer failed");
++            }
++            bufs.emplace_back(buf);
++            for (auto * t = ggml_get_first_tensor(ctx); t; t = ggml_get_next_tensor(ctx, t)) {
++                if (!ml.is_file_only(t) || t->data) {
++                    throw std::runtime_error("Qwen file-only context contains resident data");
++                }
++                t->buffer = buf;
++            }
++        } else if ((ml.use_mmap || is_lazy_mapped) && use_mmap_buffer && buffer_from_host_ptr_supported && is_default_buft) {
+             GGML_ASSERT(!ml.no_alloc);
+             const size_t max_size = ggml_get_max_tensor_size(ctx);
+ 
+@@ -2169,8 +2196,9 @@
+         }
+     }
+ 
+-    if (use_mmap_buffer) {
+-        for (auto & mapping : ml.mappings) {
++    ml.release_file_only_mappings();
++    if (use_mmap_buffer) {
++        for (auto & mapping : ml.mappings) {
+             pimpl->mappings.emplace_back(std::move(mapping));
+         }
+     }
+@@ -2194,7 +2222,8 @@
+                 const auto * w = ml.get_weight(ggml_get_name(t));
+                 if (!w || w->idx >= pimpl->mappings.size() ||
+                     w->tensor->type != t->type || !ggml_are_same_shape(w->tensor, t) ||
+-                    t->data != static_cast<uint8_t *>(pimpl->mappings[w->idx]->addr()) + w->offs ||
++                    (ml.is_file_only(t) ? t->data != nullptr :
++                        t->data != static_cast<uint8_t *>(pimpl->mappings[w->idx]->addr()) + w->offs) ||
+                     ggml_nbytes(t) / t->ne[2] != t->nb[2] ||
+                     ggml_nbytes(t) % t->ne[2] != 0) {
+                     continue;
+@@ -2203,8 +2232,14 @@
+                     w->idx, w->offs, ggml_nbytes(t), t->nb[2] });
+             }
+         }
+-        if (!pimpl->expert_ranges.empty()) {
+-            pimpl->expert_files.reserve(ml.files.size());
++        if (ml.file_only_experts) {
++            if (ml.file_only_names.empty() || pimpl->expert_ranges.size() != ml.file_only_names.size()) {
++                throw std::runtime_error("Qwen file-only expert source registration incomplete");
++            }
++            pimpl->file_only_experts = true;
++        }
++        if (!pimpl->expert_ranges.empty()) {
++            pimpl->expert_files.reserve(ml.files.size());
+             for (const auto & f : ml.files) {
+                 // Duplicate the already-open file, never reopen a pathname.
+                 const int fd = fcntl(f->file_id(), F_DUPFD_CLOEXEC, 0);
+@@ -2680,7 +2715,11 @@
+     return ret;
+ }
+ 
+-bool llama_model::has_expert_file_source(const ggml_tensor * tensor) const {
++bool llama_model::has_file_only_experts() const {
++    return pimpl->file_only_experts;
++}
++
++bool llama_model::has_expert_file_source(const ggml_tensor * tensor) const {
+     return pimpl->expert_ranges.count(tensor) != 0;
+ }
+ 
+@@ -3724,8 +3763,27 @@
+ 
+     llm->res->set_outputs(params);
+ 
+-    return llm->res->get_gf();
+-}
++    auto * gf = llm->res->get_gf();
++    if (has_file_only_experts()) {
++        // Defense in depth: no original expert tensor or its view may
++        // reach a scheduled operation, including future graph variants.
++        auto check = [&](const ggml_tensor * t) {
++            for (; t; t = t->view_src) {
++                if (has_expert_file_source(t)) {
++                    throw std::runtime_error("Qwen file-only expert escaped the cache graph");
++                }
++            }
++        };
++        for (int i = 0; i < ggml_graph_n_nodes(gf); ++i) {
++            const auto * node = ggml_graph_node(gf, i);
++            check(node);
++            for (const auto * src : node->src) {
++                check(src);
++            }
++        }
++    }
++    return gf;
++}
+ 
+ 
+ //
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -319,7 +319,10 @@
+     cparams.n_batch = cparams.causal_attn ? std::min(cparams.n_ctx, params.n_batch) : params.n_batch;
+ 
+     cparams.n_ubatch = std::min(cparams.n_batch, params.n_ubatch == 0 ? params.n_batch : params.n_ubatch);
+-    if (model.arch == LLM_ARCH_QWEN4EXP && params.moe_cache_size > 0) {
++    if (model.has_file_only_experts() && params.moe_cache_size == 0) {
++        throw std::runtime_error("Qwen file-only model requires an explicit MoE cache");
++    }
++    if (model.arch == LLM_ARCH_QWEN4EXP && params.moe_cache_size > 0) {
+         // Initial strict-cache pilot: single sequence, bounded prefill microbatches.
+         if (cparams.n_seq_max != 1 || params.ctx_type != LLAMA_CONTEXT_TYPE_DEFAULT) {
+             throw std::runtime_error("Qwen cache pread candidate requires a single default context sequence");
+diff --git a/src/llama-mmap.h b/src/llama-mmap.h
+--- a/src/llama-mmap.h
++++ b/src/llama-mmap.h
+@@ -56,7 +56,7 @@
+     size_t size() const;
+     void * addr() const;
+ 
+-    void unmap_fragment(size_t first, size_t last);
++    void unmap_fragment(size_t first, size_t last, bool strict = false);
+ 
+     static const bool SUPPORTED;
+ 
+diff --git a/src/llama-mmap.cpp b/src/llama-mmap.cpp
+--- a/src/llama-mmap.cpp
++++ b/src/llama-mmap.cpp
+@@ -766,8 +766,8 @@
+         }
+     }
+ 
+-    void unmap_fragment(size_t first, size_t last) {
+-        int page_size = sysconf(_SC_PAGESIZE);
++    void unmap_fragment(size_t first, size_t last, bool strict) {
++        int page_size = sysconf(_SC_PAGESIZE);
+         align_range(&first, &last, page_size);
+         size_t len = last - first;
+ 
+@@ -781,9 +781,12 @@
+ 
+         void * next_page_start = (uint8_t *) addr + first;
+ 
+-        if (munmap(next_page_start, len)) {
+-            LLAMA_LOG_WARN("warning: munmap failed: %s\n", strerror(errno));
+-        }
++        if (munmap(next_page_start, len)) {
++            if (strict) {
++                throw std::runtime_error(format("Qwen expert munmap failed: %s", strerror(errno)));
++            }
++            LLAMA_LOG_WARN("warning: munmap failed: %s\n", strerror(errno));
++        }
+ 
+         std::vector<std::pair<size_t, size_t>> new_mapped_fragments;
+         for (const auto & frag : mapped_fragments) {
+@@ -861,10 +864,13 @@
+         }
+     }
+ 
+-    void unmap_fragment(size_t first, size_t last) {
+-        GGML_UNUSED(first);
+-        GGML_UNUSED(last);
+-    }
++    void unmap_fragment(size_t first, size_t last, bool strict) {
++        GGML_UNUSED(first);
++        GGML_UNUSED(last);
++        if (strict) {
++            throw std::runtime_error("strict unmap is unsupported");
++        }
++    }
+ 
+     ~impl() {
+         if (hMapping) {
+@@ -890,12 +896,12 @@
+         throw std::runtime_error("mmap not supported");
+     }
+ 
+-    void unmap_fragment(size_t first, size_t last) {
+-        GGML_UNUSED(first);
+-        GGML_UNUSED(last);
+-
+-        throw std::runtime_error("mmap not supported");
+-    }
++    void unmap_fragment(size_t first, size_t last, bool strict) {
++        GGML_UNUSED(first);
++        GGML_UNUSED(last);
++        GGML_UNUSED(strict);
++        throw std::runtime_error("mmap not supported");
++    }
+ #endif
+ 
+     void * addr;
+@@ -909,7 +915,7 @@
+ size_t llama_mmap::size() const { return pimpl->size; }
+ void * llama_mmap::addr() const { return pimpl->addr; }
+ 
+-void llama_mmap::unmap_fragment(size_t first, size_t last) { pimpl->unmap_fragment(first, last); }
++void llama_mmap::unmap_fragment(size_t first, size_t last, bool strict) { pimpl->unmap_fragment(first, last, strict); }
+ 
+ #if defined(_POSIX_MEMLOCK_RANGE) || defined(_WIN32)
+ const bool llama_mmap::SUPPORTED  = true;

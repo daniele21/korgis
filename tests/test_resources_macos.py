@@ -95,3 +95,25 @@ def test_macos_observer_swap_usage_stays_unavailable_without_valid_counter():
         raise OSError("not supported")
 
     assert _read_swap_used(failed).source is ResourceValueSource.UNAVAILABLE
+
+
+def test_production_observer_prefers_native_swap_and_falls_back(monkeypatch):
+    from local_llm_server import resources_macos
+    from local_llm_server.resources import ResourceValue
+
+    def command(args):
+        if args == ("sysctl", "vm.swapusage"):
+            return "vm.swapusage: used = 3M"
+        if args[0] == "sysctl":
+            return "17179869184"
+        if args[0] == "ps":
+            return "1"
+        return "Mach Virtual Memory Statistics: (page size of 4096 bytes)\nPages free: 1.\nPages inactive: 2.\nPages speculative: 3."
+
+    monkeypatch.setattr(resources_macos, "_default_run_command", command)
+    monkeypatch.setattr(resources_macos, "read_native_swap_used",
+                        lambda: ResourceValue(123, ResourceValueSource.MEASURED, "bytes"))
+    assert MacOSResourceObserver().snapshot().swap_used_bytes.value == 123
+    monkeypatch.setattr(resources_macos, "read_native_swap_used",
+                        lambda: ResourceValue.unavailable("bytes"))
+    assert MacOSResourceObserver().snapshot().swap_used_bytes.value == 3 * 1024**2
