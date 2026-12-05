@@ -149,3 +149,7 @@ functional generation only. No cleanup, residency or safe admission proof.
 
 CPU mmap requires ordinary CPU buffers (`--no-repack`). Compare cache 0/1024/2048 MiB with share 0; unchanged admission. Do not retry forced runs on unchanged swap.
 
+
+## Native co-resident allocation rehearsal (candidate)
+
+The separate compiled `korgis-qwen4-allocation-replay` target reuses the actual patched file-only no_alloc model/context geometry (1024 context, 1 GiB cache, ubatch 8), without loading weights or activating the server. It replays every reported model, KV/recurrent, cache/staging and compute buffer-type row using the same native allocator and touches the allocated buffers; all admitted allocations remain live simultaneously. Fixed 256 MiB chunk cap, 5 GiB aggregate cap, per-chunk grant protocol, device headroom check and explicit release. Unlike independently allocated byte samples, this measures the coexistence of the estimated allocations with real graph metadata. It still does not exercise production tensor placement/mmap, actual cache fill, graph execution or prove physical bounds. The supervisor must reserve before each grant and enforce host/swap/footprint checks; no full load or discount. Hosted fixture tests validate grants and refusal, not model execution.

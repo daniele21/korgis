@@ -5,6 +5,9 @@
 #include "llama-context.h"
 #include "llama-memory.h"
 #include "common.h"
+#ifdef KORGIS_QWEN_ALLOCATION_REPLAY
+#include "qwen4_allocation_replay.h"
+#endif
 
 #include <cstdint>
 #include <cstdlib>
@@ -62,6 +65,9 @@ static int measure(const char * path, uint32_t n_ctx, uint32_t cache_mib, bool f
     const auto kv = ctx->get_memory()->memory_breakdown();
     uint64_t model_bytes = 0, context_bytes = 0, compute_bytes = 0;
     uint64_t kv_bytes = 0, moe_bytes = 0;
+#ifdef KORGIS_QWEN_ALLOCATION_REPLAY
+    std::vector<korgis::replay::row> rows;
+#endif
     for (const auto & [buft, row] : combined) {
         model_bytes = add(model_bytes, row.model);
         context_bytes = add(context_bytes, row.context);
@@ -72,6 +78,12 @@ static int measure(const char * path, uint32_t n_ctx, uint32_t cache_mib, bool f
         kv_bytes = add(kv_bytes, kb);
         // Upstream context.memory_breakdown sums only memory and moe_cache.
         moe_bytes = add(moe_bytes, row.context-kb);
+#ifdef KORGIS_QWEN_ALLOCATION_REPLAY
+        if (row.model) rows.push_back({"model", buft, row.model});
+        if (kb) rows.push_back({"kv_recurrent", buft, kb});
+        if (row.context-kb) rows.push_back({"cache_staging", buft, row.context-kb});
+        if (row.compute) rows.push_back({"compute", buft, row.compute});
+#endif
     }
     for (const auto & [buft, bytes] : kv) {
         if (bytes && combined.count(buft) == 0) throw std::runtime_error("missing context buffer");
@@ -80,6 +92,9 @@ static int measure(const char * path, uint32_t n_ctx, uint32_t cache_mib, bool f
             add(kv_bytes, moe_bytes) != context_bytes) {
         throw std::runtime_error("incomplete allocation estimate");
     }
+#ifdef KORGIS_QWEN_ALLOCATION_REPLAY
+    return korgis::replay::run(rows);
+#else
     std::cout << "{\"schema\":\"korgis-qwen4-candidate-fit-v1\","
               << "\"no_alloc\":true,\"inference_exercised\":false,"
               << "\"context_tokens\":" << ctx->n_ctx()
@@ -94,8 +109,10 @@ static int measure(const char * path, uint32_t n_ctx, uint32_t cache_mib, bool f
               << ",\"device_recommended_bytes\":" << metal_total
               << "}\n";
     return 0;
+#endif
 }
 
+#ifndef KORGIS_QWEN_ALLOCATION_REPLAY
 int main(int argc, char ** argv) {
     if (argc == 2 && std::strcmp(argv[1], "--diagnostic-contract") == 0) {
         std::cout << "korgis-qwen4-candidate-fit-v1 no_alloc load_mode_none no_inference\n";
@@ -129,3 +146,36 @@ int main(int argc, char ** argv) {
     llama_backend_free();
     return rc;
 }
+
+#else
+int main(int argc, char ** argv) {
+    if (argc != 2 || (argv[1][0] != '/' && std::strcmp(argv[1], "--fixture"))) return 2;
+    for (const char * name : {"KORGIS_QWEN_FILE_ONLY", "KORGIS_QWEN_PLE_PREAD", "KORGIS_QWEN_PLE_FILE_ONLY",
+            "KORGIS_QWEN_COMPACT_PREFILL", "KORGIS_QWEN_WAVE_LOOKAHEAD",
+            "KORGIS_QWEN_ADAPTIVE_PREFILL", "KORGIS_QWEN_IO_PIPELINE", "KORGIS_QWEN_IO_WORKERS"}) {
+        if (std::getenv(name)) return 2;
+    }
+    llama_backend_init();
+    int rc = 2;
+    try {
+        if (!std::strcmp(argv[1], "--fixture")) {
+            auto dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+            if (!dev) throw std::runtime_error("fixture CPU unavailable");
+            auto buft = ggml_backend_dev_buffer_type(dev);
+            rc = korgis::replay::run({{"model",buft,8*korgis::replay::mib},
+                {"kv_recurrent",buft,4*korgis::replay::mib},
+                {"cache_staging",buft,8*korgis::replay::mib},
+                {"compute",buft,4*korgis::replay::mib}}, true);
+        } else {
+            if (setenv("KORGIS_QWEN_FILE_ONLY", "1", 1) ||
+                setenv("KORGIS_QWEN_PLE_PREAD", "1", 1) ||
+                setenv("KORGIS_QWEN_PLE_FILE_ONLY", "1", 1)) throw std::runtime_error("env setup");
+            rc = measure(argv[1], 1024, 1024, true);
+        }
+    } catch (const std::exception &) {
+        std::cerr << "candidate allocation rehearsal failed\n";
+    }
+    llama_backend_free();
+    return rc;
+}
+#endif
