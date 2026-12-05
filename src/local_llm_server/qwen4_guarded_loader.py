@@ -174,7 +174,8 @@ def probe(root: Path, *, source: str, tree: str, digest: str) -> dict:
             raise ValueError("verified_qwen4_bundle_required")
         report["model_manifest_sha256"] = receipt.sha256
         settings = ResourcePolicySettings.from_environment()
-        if not settings.host_memory_guard_enabled:
+        # None means automatic host protection on Darwin, not disabled.
+        if settings.host_memory_guard_enabled is False:
             raise ValueError("live_host_guard_required")
         observer = MacOSResourceObserver()
         ordinary = ResourceManager(settings.budget, host_observer=observer)

@@ -72,3 +72,32 @@ def test_failed_settling_prevents_next_native_allocation():
     with pytest.raises(ValueError,match="guarded_loader_not_stable"):
         loader.run_load_protocol(channel,m,report={"stages":[]},observe=lambda:{},permit=Mock(),settle=settle)
     assert channel.send.call_args_list[-1].args == ("admit 1",)
+
+
+@pytest.mark.parametrize("configured,expected", [(None, True), (True, True), (False, False)])
+def test_actual_loader_respects_macos_default_guard(monkeypatch, tmp_path, configured, expected):
+    from local_llm_server.resource_policy import ResourcePolicySettings
+    monkeypatch.setattr(loader.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(loader.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(loader, "verify_artifact", lambda *args: tmp_path/"binary")
+    monkeypatch.setattr(loader, "ArtifactVerificationStore", Mock())
+    receipt = SimpleNamespace(sha256=loader._MANIFEST, artifact_path=str(tmp_path/"model.gguf"),
+                              matches_file=lambda:True)
+    monkeypatch.setattr(loader, "inspect_local_bundle",
+                        lambda *args: ({"registry_matches_receipt":True},receipt))
+    monkeypatch.setattr(loader.ResourcePolicySettings, "from_environment",
+                        lambda:ResourcePolicySettings(host_memory_guard_enabled=configured))
+    monkeypatch.setattr(loader, "MacOSResourceObserver", Mock())
+    monkeypatch.setattr(loader, "preflight_window", Mock(return_value={}))
+    monkeypatch.setattr(loader, "warning_preflight", Mock(return_value={"eligible":True}))
+    def execute_checked(binary, path, *, observer, manager, **kwargs):
+        assert manager.host_protection_enabled
+        assert observer is not None
+        return {"status":"observed","reason":"diagnostic_only","model_loaded":{},"context_ready":{}}
+    execute = Mock(side_effect=execute_checked)
+    monkeypatch.setattr(loader, "execute", execute)
+    report = loader.probe(tmp_path,source="a"*40,tree="b"*40,digest="c"*64)
+    assert execute.called is expected
+    assert (report["status"] == "observed") is expected
+    if not expected:
+        assert report["reason"] == "live_host_guard_required"
