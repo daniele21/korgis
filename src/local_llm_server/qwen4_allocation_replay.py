@@ -14,13 +14,13 @@ from pathlib import Path
 
 from .artifact_identity import sha256_file
 from .artifact_verification import ArtifactVerificationStore
-from .qwen4_component_sample import inspect_local_bundle
+from .qwen4_component_sample import inspect_local_bundle, _vm_breakdown
 from .qwen4_fit_probe import _host
 from .qwen4_native_qualification import require_host, _MANIFEST, _UPSTREAM
 from .resource_manager import AdmissionDecision, ReservationKind, ResourceManager
 from .resource_policy import ResourcePolicySettings
 from .resources_macos import MacOSResourceObserver
-from .resources_macos_native import read_native_process_counters
+from .resources_macos_native import read_native_process_counters, read_native_pressure_level
 
 _MIB = 1024**2
 _METADATA_ALLOWANCE = 768*_MIB
@@ -164,13 +164,47 @@ def run_protocol(channel, manager, *, report: dict, observe, permit) -> None:
     report["released"] = released
 
 
+def sample_host(observer) -> dict:
+    host = _host(observer)
+    native = read_native_pressure_level()
+    return host | {"native_pressure_level": native.value,
+                   "native_pressure_source": native.source.value}
+
+
+def record_guard_sample(report: dict, current: dict, baseline: dict, reserve: int) -> None:
+    """Record the triggering sample *before* the guard raises; do not overwrite it."""
+    for field, summary, reducer in (
+            ("available_memory_bytes", "minimum_available_bytes", min),
+            ("swap_used_bytes", "maximum_swap_bytes", max)):
+        if type(current[field]) is int:
+            old = report.get(summary)
+            report[summary] = reducer(old, current[field]) if type(old) is int else current[field]
+    try:
+        require_host(current, baseline, reserve)
+        if current["native_pressure_level"] in (2, 4):
+            raise ValueError("native_kernel_pressure_elevated")
+    except ValueError:
+        if report["first_guard_failure"] is None:
+            report["first_guard_failure"] = current.copy()
+        raise
+
+
+def optional_vm_breakdown() -> dict | None:
+    try:
+        return _vm_breakdown()
+    except (OSError, ValueError):
+        return None
+
+
 def execute(binary: Path, path: Path, *, observer, manager, reserve: int) -> dict:
-    baseline = _host(observer)
+    baseline = sample_host(observer)
     report = {"status": "blocked", "reason": "not_checked", "baseline": baseline,
               "after": None, "minimum_available_bytes": baseline["available_memory_bytes"],
               "maximum_swap_bytes": baseline["swap_used_bytes"], "sampled_peak_bytes": None,
               "admission_refusal": None, "plan": None, "stages": [], "held": None,
-              "released": None, "ledger_empty": False}
+              "released": None, "ledger_empty": False,
+              "first_guard_failure": None, "vm_before": optional_vm_breakdown(),
+              "vm_at_stop": None, "vm_after": None}
     child = None
     allowance = _METADATA_ALLOWANCE
     started = time.monotonic()
@@ -180,10 +214,13 @@ def execute(binary: Path, path: Path, *, observer, manager, reserve: int) -> dic
         allowance = value
 
     def observe():
-        current = _host(observer)
-        require_host(current, baseline, reserve)
-        report["minimum_available_bytes"] = min(report["minimum_available_bytes"], current["available_memory_bytes"])
-        report["maximum_swap_bytes"] = max(report["maximum_swap_bytes"], current["swap_used_bytes"])
+        current = sample_host(observer)
+        try:
+            record_guard_sample(report, current, baseline, reserve)
+        except ValueError:
+            if report["vm_at_stop"] is None:
+                report["vm_at_stop"] = optional_vm_breakdown()
+            raise
         if time.monotonic()-started > 180:
             raise ValueError("replay_total_timeout")
         if child is not None and child.poll() is None:
@@ -198,7 +235,7 @@ def execute(binary: Path, path: Path, *, observer, manager, reserve: int) -> dic
         return current
 
     try:
-        require_host(baseline, baseline, reserve)
+        record_guard_sample(report, baseline, baseline, reserve)
         decision = manager.reserve("metadata", _METADATA_ALLOWANCE, kind=ReservationKind.TRANSIENT)
         if decision.decision is not AdmissionDecision.ADMIT:
             report["admission_refusal"] = decision.reason
@@ -236,7 +273,9 @@ def execute(binary: Path, path: Path, *, observer, manager, reserve: int) -> dic
             manager.release(entry.reservation_id)
         report["ledger_empty"] = not manager.snapshot()
         try:
-            report["after"] = observe()
+            report["after"] = sample_host(observer)
+            report["vm_after"] = optional_vm_breakdown()
+            record_guard_sample(report, report["after"], baseline, reserve)
         except (OSError, ValueError, TypeError, KeyError):
             if report["status"] == "observed":
                 report.update(status="blocked", reason="replay_post_release_observation_failed")

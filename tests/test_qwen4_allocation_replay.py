@@ -70,3 +70,29 @@ def test_native_phase_checks_held_and_footprint():
         replay.validate_phase(event,"allocated",1,100,100,199)
     with pytest.raises(ValueError):
         replay.validate_phase(event | {"id":2},"allocated",1,100,100,200)
+
+
+def test_triggering_observation_is_retained_and_native_normal_never_overrides_guard():
+    normal = {"derived_pressure": "normal", "available_memory_source": "measured",
+              "swap_source": "measured", "available_memory_bytes": 8*1024**3,
+              "swap_used_bytes": 0, "native_pressure_level": 1, "native_pressure_source": "measured"}
+    report = {"minimum_available_bytes": normal["available_memory_bytes"],
+              "maximum_swap_bytes": 0, "first_guard_failure": None}
+    blocked = normal | {"derived_pressure": "elevated", "available_memory_bytes": 6*1024**3}
+    with pytest.raises(ValueError, match="native_host_pressure_or_headroom"):
+        replay.record_guard_sample(report, blocked, normal, 2*1024**3)
+    assert report["minimum_available_bytes"] == 6*1024**3
+    assert report["first_guard_failure"] == blocked
+    replay.record_guard_sample(report, normal, normal, 2*1024**3)
+    assert report["first_guard_failure"] == blocked
+
+
+def test_native_kernel_warning_adds_guard_even_when_derived_is_normal():
+    host = {"derived_pressure": "normal", "available_memory_source": "measured",
+            "swap_source": "measured", "available_memory_bytes": 8*1024**3,
+            "swap_used_bytes": 0, "native_pressure_level": 2, "native_pressure_source": "measured"}
+    report = {"minimum_available_bytes": host["available_memory_bytes"],
+              "maximum_swap_bytes": 0, "first_guard_failure": None}
+    with pytest.raises(ValueError, match="native_kernel_pressure_elevated"):
+        replay.record_guard_sample(report, host, host, 2*1024**3)
+    assert report["first_guard_failure"] == host

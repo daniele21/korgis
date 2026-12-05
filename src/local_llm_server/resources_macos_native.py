@@ -44,6 +44,38 @@ def _swap_from_sysctl(call) -> ResourceValue:
     return ResourceValue(int(data.used), ResourceValueSource.MEASURED, "bytes")
 
 
+def _pressure_from_sysctl(call) -> ResourceValue:
+    """Read dispatch-level flags, not XNU's internal ordinal pressure enum."""
+    data = ctypes.c_uint32()
+    length = ctypes.c_size_t(ctypes.sizeof(data))
+    try:
+        rc = call(b"kern.memorystatus_vm_pressure_level", ctypes.byref(data),
+                  ctypes.byref(length), None, 0)
+    except (OSError, ValueError, ctypes.ArgumentError):
+        return ResourceValue.unavailable("level")
+    if rc != 0 or length.value != ctypes.sizeof(data) or data.value not in (1, 2, 4):
+        return ResourceValue.unavailable("level")
+    return ResourceValue(int(data.value), ResourceValueSource.MEASURED, "level")
+
+
+def read_native_pressure_level() -> ResourceValue:
+    """Read-only diagnostic snapshot; 1 normal, 2 warning, 4 critical.
+
+    XNU kern_memorystatus_notify.c exports the dispatch-level conversion.
+    This is not a replacement for the existing conservative admission guard.
+    """
+    if platform.system() != "Darwin":
+        return ResourceValue.unavailable("level")
+    try:
+        call = ctypes.CDLL(None, use_errno=True).sysctlbyname
+        call.argtypes = [ctypes.c_char_p, ctypes.c_void_p,
+                         ctypes.POINTER(ctypes.c_size_t), ctypes.c_void_p, ctypes.c_size_t]
+        call.restype = ctypes.c_int
+        return _pressure_from_sysctl(call)
+    except (OSError, AttributeError):
+        return ResourceValue.unavailable("level")
+
+
 def read_native_swap_used() -> ResourceValue:
     if platform.system() != "Darwin":
         return ResourceValue.unavailable("bytes")

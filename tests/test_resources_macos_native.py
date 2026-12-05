@@ -65,3 +65,23 @@ def test_native_child_resolution_requires_one_direct_child():
     assert _single_child_from_libproc(one, 42) == 43
     assert _single_child_from_libproc(lambda *_: 0, 42) is None
     assert _single_child_from_libproc(lambda *_: 2, 42) is None
+
+
+def test_native_pressure_returns_only_known_dispatch_flags():
+    from local_llm_server.resources_macos_native import _pressure_from_sysctl
+
+    def fake(level, *, size=4):
+        def read(name, data, length, new, newlen):
+            assert name == b"kern.memorystatus_vm_pressure_level"
+            assert new is None and newlen == 0
+            ctypes.cast(data, ctypes.POINTER(ctypes.c_uint32)).contents.value = level
+            ctypes.cast(length, ctypes.POINTER(ctypes.c_size_t)).contents.value = size
+            return 0
+        return read
+
+    for level in (1, 2, 4):
+        assert _pressure_from_sysctl(fake(level)).value == level
+    for level in (0, 3, 5, 8):
+        assert _pressure_from_sysctl(fake(level)).value is None
+    assert _pressure_from_sysctl(fake(1, size=1)).value is None
+    assert _pressure_from_sysctl(lambda *_: -1).value is None
