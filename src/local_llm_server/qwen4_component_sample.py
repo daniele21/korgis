@@ -17,6 +17,8 @@ from pathlib import Path
 from contextlib import ExitStack
 
 from .artifact_verification import ArtifactVerificationStore
+from .model_sources import resolve_registry_model
+from .registry import load_registry
 from .gguf_artifacts import gguf_shard_paths
 from .gguf_metadata import bundle_headers
 from .qwen4_candidate_fit import _eligible
@@ -254,11 +256,74 @@ def read_static_ramp(ranges, descriptors, *, manager, observe, reserve: int) -> 
     return report
 
 
+def inspect_local_bundle(store, expected_manifest: str) -> tuple[dict, object | None]:
+    """Path-free local resolution and receipt diagnosis; never download or rehash."""
+    receipt = store.load(_MODEL_ID)
+    diagnostic = {
+        "expected_manifest_sha256": expected_manifest,
+        "receipt_manifest_sha256": receipt.sha256 if receipt else None,
+        "receipt_shard_count": len(receipt.shards) if receipt else None,
+        "receipt_stamp_valid": None,
+        "receipt_shards_present": None,
+        "registry_bundle_present": None,
+        "registry_matches_receipt": None,
+        "registry_shard_sizes_bytes": None,
+        "receipt_directory_override": bool(os.getenv("LOCAL_LLM_ARTIFACT_VERIFICATION_DIR")),
+        "registry_override": bool(os.getenv("LOCAL_LLM_REGISTRY_PATHS")),
+        "reason": "not_checked",
+    }
+    # Canonical registry resolution is local-only, use the exact quantization alias.
+    registry_path = None
+    try:
+        registry = load_registry()
+        entry = registry["models"].get("qwen4-35b-a3b-ud-q4km")
+        if isinstance(entry, dict) and entry.get("model_id") == _MODEL_ID:
+            resolved = resolve_registry_model("qwen4-35b-a3b-ud-q4km", entry,
+                                              registry["models_dir"])
+            if resolved.downloaded and resolved.local_path:
+                parts = gguf_shard_paths(resolved.local_path)
+                diagnostic["registry_bundle_present"] = len(parts) == 2
+                if len(parts) == 2:
+                    registry_path = parts[0]
+                    diagnostic["registry_shard_sizes_bytes"] = [p.stat().st_size for p in parts]
+            else:
+                diagnostic["registry_bundle_present"] = False
+    except (ValueError, OSError, KeyError, TypeError):
+        diagnostic["registry_bundle_present"] = False
+    if receipt is None:
+        diagnostic["reason"] = "verified_qwen4_bundle_required"
+        return diagnostic, None
+    path = Path(receipt.artifact_path)
+    try:
+        diagnostic["receipt_shards_present"] = len(gguf_shard_paths(path)) == 2
+    except (OSError, ValueError):
+        diagnostic["receipt_shards_present"] = False
+    diagnostic["receipt_stamp_valid"] = receipt.matches_file(path)
+    if registry_path is not None:
+        diagnostic["registry_matches_receipt"] = registry_path == path
+    if len(receipt.shards) != 2:
+        reason = "receipt_not_two_shard_bundle"
+    elif not diagnostic["receipt_shards_present"]:
+        reason = "receipt_shard_missing"
+    elif not diagnostic["receipt_stamp_valid"]:
+        reason = "receipt_stamp_stale"
+    elif receipt.sha256 != expected_manifest:
+        reason = "receipt_manifest_differs_from_expected"
+    elif diagnostic["registry_matches_receipt"] is False:
+        reason = "registry_receipt_path_disagreement"
+    else:
+        diagnostic["reason"] = "verified"
+        return diagnostic, receipt
+    diagnostic["reason"] = reason
+    return diagnostic, None
+
+
 def probe(candidate_dir: Path, *, expected_source: str, expected_tree: str,
           expected_manifest: str, component: str) -> dict:
     report = {"schema": "korgis-qwen4-host-component-sample-v1", "status": "blocked",
               "reason": "not_checked", "component": component if component in _COMPONENTS else None,
               "identity": None, "model_manifest_sha256": None, "observation": None,
+              "bundle_diagnostic": None,
               "scope": "bounded_host_payload_sample_not_runtime",
               "payload_cap_bytes": _RAMP_CAP if component == "static_ramp" else _CAP,
               "load_authorized": False, "resident_discount_applied": False,
@@ -270,14 +335,11 @@ def probe(candidate_dir: Path, *, expected_source: str, expected_tree: str,
         if component not in _COMPONENTS or not re.fullmatch(r"[0-9a-f]{64}", expected_manifest):
             raise ValueError("invalid_sample_request")
         report["identity"] = candidate_identity(candidate_dir, expected_source, expected_tree=expected_tree)
-        store = ArtifactVerificationStore()
-        existing = store.load(_MODEL_ID)
-        if existing is None:
-            raise ValueError("verified_qwen4_bundle_required")
-        path = Path(existing.artifact_path)
-        receipt = store.valid_for_file(_MODEL_ID, path)
-        if receipt is None or len(receipt.shards) != 2 or receipt.sha256 != expected_manifest:
-            raise ValueError("verified_qwen4_manifest_mismatch")
+        diagnostic, receipt = inspect_local_bundle(ArtifactVerificationStore(), expected_manifest)
+        report["bundle_diagnostic"] = diagnostic
+        if receipt is None:
+            raise ValueError(diagnostic["reason"])
+        path = Path(receipt.artifact_path)
         report["model_manifest_sha256"] = receipt.sha256
         settings = ResourcePolicySettings.from_environment()
         if settings.host_memory_guard_enabled is False:

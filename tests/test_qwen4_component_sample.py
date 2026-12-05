@@ -137,3 +137,30 @@ def test_static_ramp_excludes_ple_experts_and_caps(monkeypatch):
         SimpleNamespace(name="token_embd.weight", nbytes=20, file_offset=48),
     ])
     assert sample._static_ranges([header]) == ((0, 40, 8), (0, 48, 8))
+
+
+def test_bundle_diagnostic_distinguishes_stale_and_wrong_manifest(tmp_path, monkeypatch):
+    from local_llm_server import qwen4_component_sample as sample
+    first = tmp_path / "weights-00001-of-00002.gguf"
+    second = tmp_path / "weights-00002-of-00002.gguf"
+    first.write_bytes(b"a")
+    second.write_bytes(b"b")
+    monkeypatch.setattr(sample, "load_registry", lambda: {
+        "models_dir": tmp_path, "models": {"qwen4-35b-a3b-ud-q4km": {"model_id": sample._MODEL_ID}}})
+    monkeypatch.setattr(sample, "resolve_registry_model", lambda *a: SimpleNamespace(
+        downloaded=True, local_path=first))
+    receipt = SimpleNamespace(artifact_path=str(first), sha256="a"*64, shards=(1, 2),
+                              matches_file=lambda p: True)
+    store = SimpleNamespace(load=lambda _: receipt)
+    good, result = sample.inspect_local_bundle(store, "a"*64)
+    assert result is receipt and good["registry_matches_receipt"] is True
+    assert good["registry_shard_sizes_bytes"] == [1, 1]
+    bad, result = sample.inspect_local_bundle(store, "b"*64)
+    assert result is None and bad["reason"] == "receipt_manifest_differs_from_expected"
+    receipt.matches_file = lambda p: False
+    stale, result = sample.inspect_local_bundle(store, "a"*64)
+    assert result is None and stale["reason"] == "receipt_stamp_stale"
+    assert str(tmp_path) not in str(stale)
+    second.unlink()
+    missing, result = sample.inspect_local_bundle(store, "a"*64)
+    assert result is None and missing["reason"] == "receipt_shard_missing"
