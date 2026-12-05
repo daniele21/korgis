@@ -1,0 +1,112 @@
+name: Python binding diskcache remediation pilot
+on:
+  pull_request:
+    paths:
+      - "scripts/native/apply_python_binding_no_diskcache.py"
+      - "tests/native/python_binding_no_diskcache_smoke.py"
+      - ".github/workflows/python-binding-no-diskcache-pilot.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: python-binding-no-diskcache-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  isolated-wheel:
+    name: Build and verify isolated binding (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: abetlen/llama-cpp-python
+          ref: 1652066e0af45f2313b339670ef9555e8a54e545
+          path: upstream
+          persist-credentials: false
+          submodules: recursive
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Build experimental wheel without vulnerable dependency
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/native/apply_python_binding_no_diskcache.py upstream
+          git -C upstream diff --stat
+          export CMAKE_BUILD_PARALLEL_LEVEL=3
+          export CMAKE_ARGS="-DGGML_NATIVE=OFF -DGGML_METAL=OFF"
+          if [[ "$(uname -s)" == Darwin ]]; then
+            test "$(uname -m)" = arm64
+            export CMAKE_ARGS="-DGGML_NATIVE=OFF -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON"
+          fi
+          python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/wheels" ./upstream
+          python -m venv "$RUNNER_TEMP/binding-smoke"
+          PY="$RUNNER_TEMP/binding-smoke/bin/python"
+          "$PY" -m pip install "$RUNNER_TEMP"/wheels/llama_cpp_python-0.3.36+korgis.nodiskcache1-*.whl
+          "$PY" -m pip check
+          "$PY" tests/native/python_binding_no_diskcache_smoke.py
+
+      - name: Resolve and install packaged Korgis with the exact patched wheel
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/korgis-wheel" .
+          python -m venv "$RUNNER_TEMP/korgis-binding-smoke"
+          PY="$RUNNER_TEMP/korgis-binding-smoke/bin/python"
+          "$PY" -m pip install "$RUNNER_TEMP"/wheels/llama_cpp_python-0.3.36+korgis.nodiskcache1-*.whl "$RUNNER_TEMP"/korgis-wheel/local_llm_server-*.whl
+          "$PY" -m pip check
+          "$PY" tests/native/python_binding_no_diskcache_smoke.py
+          (cd "$RUNNER_TEMP" && "$PY" -c 'from local_llm_server.engine import LlamaCppEngine; from importlib.metadata import version; print("PACKAGED_KORGIS_BINDING", version("local-llm-server"), version("llama-cpp-python"))')
+          (cd "$RUNNER_TEMP" && "$RUNNER_TEMP/korgis-binding-smoke/bin/local-llm" --help)
+          "$PY" -m pip list --format=json > "$RUNNER_TEMP/korgis-binding-installed.json"
+          "$PY" - "$RUNNER_TEMP/korgis-binding-installed.json" <<'PY'
+          import json
+          import re
+          import sys
+          from pathlib import Path
+          inventory = json.loads(Path(sys.argv[1]).read_text())
+          def canonical(name):
+              return re.sub(r"[-_.]+", "-", name).lower()
+          packages = {}
+          for row in inventory:
+              key = canonical(row["name"])
+              if key in packages:
+                  raise RuntimeError("duplicate canonical distribution: " + key)
+              packages[key] = row["version"]
+          if "diskcache" in packages:
+              raise RuntimeError("vulnerable diskcache is installed")
+          if packages.get("llama-cpp-python") != "0.3.36+korgis.nodiskcache1":
+              raise RuntimeError("unexpected installed binding version: " + str(packages.get("llama-cpp-python")))
+          print("PASS: canonical package inventory and exact patched binding")
+          PY
+      - name: Audit the installed pilot environment without exceptions (not the production lock)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/binding-auditor"
+          AUD="$RUNNER_TEMP/binding-auditor/bin/python"
+          "$AUD" -m pip install "pip-audit==2.10.1"
+          SITE="$("$RUNNER_TEMP/korgis-binding-smoke/bin/python" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
+          "$AUD" -m pip_audit --path "$SITE" --format json --output "$RUNNER_TEMP/korgis-binding-audit.json"
+          # The locally versioned binding and Korgis may not have advisory
+          # coverage. This is a pilot environment audit, not a release gate.
+      - name: Retain pilot package inventory and audit output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: binding-pilot-evidence-${{ matrix.os }}-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/korgis-binding-installed.json
+            ${{ runner.temp }}/korgis-binding-audit.json
+          if-no-files-found: warn
+          retention-days: 7
