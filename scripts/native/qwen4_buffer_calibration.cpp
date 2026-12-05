@@ -110,7 +110,8 @@ static void run(bool metal, size_t bytes) {
 
 int main(int argc, char ** argv) {
     if (argc != 3 || (std::strcmp(argv[1], "cpu") && std::strcmp(argv[1], "metal")) ||
-            (std::strcmp(argv[2], "8") && std::strcmp(argv[2], "32"))) return 2;
+            (std::strcmp(argv[2], "8") && std::strcmp(argv[2], "32") &&
+             std::strcmp(argv[2], "128") && std::strcmp(argv[2], "256"))) return 2;
     const bool metal = std::strcmp(argv[1], "metal") == 0;
 #ifndef __APPLE__
     if (metal) return 2;

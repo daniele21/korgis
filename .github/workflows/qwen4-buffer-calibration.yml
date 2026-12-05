@@ -57,11 +57,12 @@ jobs:
           test -x "$bin"
           if "$bin" cpu 33; then exit 1; fi
           if "$bin" cpu 0; then exit 1; fi
+          if "$bin" cpu 257; then exit 1; fi
           mkdir "$RUNNER_TEMP/qwen4-buffer-evidence"
           backends=(cpu)
           if [[ "$(uname -s)" == Darwin ]]; then backends+=(metal); fi
           for backend in "${backends[@]}"; do
-            for mib in 8 32; do
+            for mib in 8 32 128 256; do
               report="$RUNNER_TEMP/qwen4-buffer-evidence/$backend-$mib.json"
               "$bin" "$backend" "$mib" > "$report"
               jq -e --arg b "$backend" --argjson n "$((mib*1048576))" '
@@ -80,3 +81,25 @@ jobs:
           name: qwen4-buffer-calibration-${{ matrix.os }}-${{ github.run_id }}
           path: ${{ runner.temp }}/qwen4-buffer-evidence/*.json
           retention-days: 7
+      - name: Package exact calibration executable for separate reviewed Mac qualification
+        if: matrix.os == 'macos-15'
+        shell: bash
+        run: |
+          set -euo pipefail
+          dest="$RUNNER_TEMP/qwen4-calibration-candidate"
+          mkdir "$dest"
+          cp "$RUNNER_TEMP/qwen4-buffer-build/bin/korgis-qwen4-buffer-calibration" "$dest/"
+          sha="$(shasum -a 256 "$dest/korgis-qwen4-buffer-calibration" | awk '{print $1}')"
+          jq -n --arg source "$(git rev-parse HEAD)" --arg tree "$(git rev-parse HEAD^{tree})" \
+            --arg upstream "$(git -C upstream rev-parse HEAD)" --arg sha "$sha" \
+            '{schema:"korgis-native-buffer-calibration-artifact-v1",korgis_checkout_commit:$source,korgis_checkout_tree:$tree,upstream_commit:$upstream,binary_sha256:$sha,backend:"metal",allowed_mib:[8,32,128,256],model_loaded:false,inference_exercised:false,load_authorized:false}' \
+            > "$dest/identity.json"
+          cat "$dest/identity.json"
+      - name: Retain pinned Mac calibration candidate
+        if: matrix.os == 'macos-15'
+        uses: actions/upload-artifact@v4
+        with:
+          name: qwen4-buffer-calibration-candidate-${{ github.run_id }}
+          path: ${{ runner.temp }}/qwen4-calibration-candidate/
+          retention-days: 7
+          if-no-files-found: error
