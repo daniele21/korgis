@@ -101,3 +101,50 @@ def test_actual_loader_respects_macos_default_guard(monkeypatch, tmp_path, confi
     assert (report["status"] == "observed") is expected
     if not expected:
         assert report["reason"] == "live_host_guard_required"
+
+
+def test_measured_large_mapping_requires_ordinary_ledger_grant():
+    size = 1671168000
+    channel, m = Mock(), manager()
+    channel.receive.side_effect = [request(size),complete(size),
+        phase("model_loaded",size),
+        phase("context_ready",size,32*loader._MIB,loader._MIB),phase("released")]
+    report = {"stages":[]}
+    loader.run_load_protocol(channel,m,report=report,observe=lambda:{},permit=Mock(),
+                             settle=lambda observe:{"stable":True,"samples":[]})
+    assert report["stages"][0]["request"]["bytes"] == size
+    assert report["pending_request"] is None
+    assert m.reserve.call_args.args == ("native-1",size+loader._PADDING)
+    assert loader._SINGLE == 2048*loader._MIB
+    assert loader._TOTAL == 5*1024*loader._MIB
+
+
+def test_large_mapping_refused_when_live_headroom_insufficient():
+    from local_llm_server.resources import ResourceBudget, ResourceValue, ResourceValueSource, SystemResourceSnapshot, NativeMemoryEvidence
+    from local_llm_server.resource_manager import ReservationKind
+    def measured(value, unit="bytes"):
+        return ResourceValue(value, ResourceValueSource.MEASURED, unit)
+    def ledger(available):
+        sample = SystemResourceSnapshot(
+            captured_at_monotonic=1,platform="darwin",
+            total_memory_bytes=measured(32*1024**3),available_memory_bytes=measured(available),
+            native_memory=NativeMemoryEvidence(pressure_level=measured(2,"level")))
+        return loader._LoaderLedger(ResourceBudget(None),host_observer=SimpleNamespace(snapshot=lambda:sample))
+    size = 1671168000+loader._PADDING
+    assert ledger(7*1024**3).reserve("large",size,kind=ReservationKind.TRANSIENT).decision is AdmissionDecision.ADMIT
+    assert ledger(6*1024**3).reserve("large",size,kind=ReservationKind.TRANSIENT).decision is AdmissionDecision.REJECT
+
+
+def test_guarded_loader_retains_cumulative_cap():
+    channel,m = Mock(),manager()
+    size = loader._SINGLE
+    channel.receive.side_effect = [
+        request(size),complete(size),
+        request(size)|{"id":2},complete(size)|{"id":2},
+        request(size)|{"id":3}]
+    report = {"stages":[]}
+    with pytest.raises(ValueError,match="guarded_loader_request_invalid"):
+        loader.run_load_protocol(channel,m,report=report,observe=lambda:{},permit=Mock(),
+                                 settle=lambda observe:{"stable":True,"samples":[]})
+    assert m.reserve.call_count == 2
+    assert len(report["stages"]) == 2

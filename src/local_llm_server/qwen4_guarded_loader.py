@@ -21,7 +21,7 @@ from .resource_policy import ResourcePolicySettings
 from .resources_macos import MacOSResourceObserver
 
 _BIN = "korgis-qwen4-guarded-loader"
-_SINGLE = 1280*_MIB
+_SINGLE = 2048*_MIB
 _SETTLE_BYTES = 64*_MIB
 _MAX_REQUESTS = 512
 
@@ -38,7 +38,8 @@ def verify_artifact(root: Path, source: str, tree: str, digest: str) -> Path:
             or any(not re.fullmatch(r"[a-f0-9]{40}", x) for x in (source, tree))
             or not re.fullmatch(r"[a-f0-9]{64}", digest)):
         raise ValueError("invalid_guarded_loader_artifact")
-    expected = {"schema": "korgis-qwen4-guarded-loader-artifact-v1",
+    expected = {"schema": "korgis-qwen4-guarded-loader-artifact-v2",
+                "single_cap_bytes": _SINGLE, "payload_cap_bytes": _TOTAL,
                 "korgis_checkout_commit": source, "korgis_checkout_tree": tree,
                 "upstream_commit": _UPSTREAM, "binary_sha256": digest,
                 "scope": "isolated_actual_load_only", "inference_exercised": False,
@@ -119,6 +120,7 @@ def run_load_protocol(channel, manager, *, report: dict, observe, permit, settle
             sequence += 1
             key = "native-"+str(sequence)
             observe()
+            report["pending_request"] = event.copy()
             decision = manager.reserve(key, size+_PADDING, kind=ReservationKind.TRANSIENT)
             if decision.decision is not AdmissionDecision.ADMIT:
                 report["admission_refusal"] = decision.reason
@@ -137,6 +139,7 @@ def run_load_protocol(channel, manager, *, report: dict, observe, permit, settle
             _footprint(completed, allowance)
             report["stages"].append({"request":event, "allocated":completed, "host":observe()})
             commit(key, actual=actual)
+            report["pending_request"] = None
             since_settle += actual
             if since_settle >= _SETTLE_BYTES:
                 stabilize(sequence)

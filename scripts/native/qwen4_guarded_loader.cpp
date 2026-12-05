@@ -79,6 +79,14 @@ static void load(const char * path) {
 int main(int argc, char ** argv) {
     if (argc != 2) return 2;
     try {
+        if (!std::strcmp(argv[1],"--cap-fixture")) {
+            // Exercise the real protocol limits without allocating GiB buffers.
+            guard::start();
+            guard::before("mapping",1671168000);
+            guard::before("mapping",guard::single_cap);
+            guard::before("mapping",guard::single_cap);
+            return 2;
+        }
         if (!std::strcmp(argv[1],"--fixture")) {
             fixture();
             return 0;

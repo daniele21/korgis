@@ -73,7 +73,15 @@ jobs:
               stopped = run(commands)
               assert stopped.returncode != 0
               assert [json.loads(x)["event"] for x in stopped.stdout.splitlines()] == expected
-          print("actual allocator grant/refusal fixture PASS")
+          caps = subprocess.run([str(binary),"--cap-fixture"], input="begin\nadmit 1\nadmit 2\n",
+                                capture_output=True,text=True,timeout=30)
+          assert caps.returncode != 0
+          caps_events = [json.loads(x) for x in caps.stdout.splitlines()]
+          assert caps_events == [
+              {"event":"request","id":1,"kind":"mapping","bytes":1671168000},
+              {"event":"request","id":2,"kind":"mapping","bytes":2048*1024**2},
+              {"event":"native_refusal","reason":"allocation_cap","bytes":2048*1024**2}]
+          print("actual allocator grant/refusal fixture and cumulative cap PASS")
           PY
       - name: Package exact loader executable
         if: matrix.os == 'macos-15'
@@ -85,7 +93,7 @@ jobs:
           cp "$RUNNER_TEMP/qwen4-loader-build/bin/korgis-qwen4-guarded-loader" "$dest/"
           sha="$(shasum -a 256 "$dest/korgis-qwen4-guarded-loader" | awk '{print $1}')"
           jq -n --arg source "$(git rev-parse HEAD)" --arg tree "$(git rev-parse HEAD^{tree})" \
-            --arg sha "$sha" '{schema:"korgis-qwen4-guarded-loader-artifact-v1",korgis_checkout_commit:$source,korgis_checkout_tree:$tree,upstream_commit:"1579b02545274244eb159d204218d8dfab37baf0",binary_sha256:$sha,scope:"isolated_actual_load_only",inference_exercised:false,serving_authorized:false}' > "$dest/identity.json"
+            --arg sha "$sha" '{schema:"korgis-qwen4-guarded-loader-artifact-v2",single_cap_bytes:2147483648,payload_cap_bytes:5368709120,korgis_checkout_commit:$source,korgis_checkout_tree:$tree,upstream_commit:"1579b02545274244eb159d204218d8dfab37baf0",binary_sha256:$sha,scope:"isolated_actual_load_only",inference_exercised:false,serving_authorized:false}' > "$dest/identity.json"
           cat "$dest/identity.json"
       - name: Retain experimental loader
         if: matrix.os == 'macos-15'

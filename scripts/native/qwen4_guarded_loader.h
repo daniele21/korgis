@@ -12,7 +12,7 @@
 
 namespace korgis::load_guard {
 constexpr uint64_t mib = 1024*1024;
-constexpr uint64_t single_cap = 1280*mib;
+constexpr uint64_t single_cap = 2048*mib;
 constexpr uint64_t total_cap = 5ull*1024*mib;
 inline bool active = false;
 inline uint64_t sequence = 0, requested = 0;
