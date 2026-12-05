@@ -34,6 +34,7 @@ jobs:
           set -euo pipefail
           test "$(git -C upstream rev-parse HEAD)" = "1579b02545274244eb159d204218d8dfab37baf0"
           cp scripts/native/qwen4_buffer_calibration.cpp upstream/src/korgis-qwen4-buffer-calibration.cpp
+          cp scripts/native/{expert_range_reader,selected_row_reader,expert_read_pipeline}.h upstream/src/
           cat >> upstream/src/CMakeLists.txt <<'CMAKE'
 
           add_executable(korgis-qwen4-buffer-calibration korgis-qwen4-buffer-calibration.cpp)
@@ -75,6 +76,34 @@ jobs:
               cat "$report"
             done
           done
+      - name: Check selected payload upload and byte equivalence on bounded fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, platform, subprocess, tempfile
+          from pathlib import Path
+          binary = Path(os.environ["RUNNER_TEMP"]) / "qwen4-buffer-build/bin/korgis-qwen4-buffer-calibration"
+          evidence = Path(os.environ["RUNNER_TEMP"]) / "qwen4-buffer-evidence"
+          with tempfile.TemporaryFile() as fixture:
+              fixture.write(bytes((i*13+i//4096)%251 for i in range(16384)))
+              fixture.flush()
+              fd = fixture.fileno()
+              for backend in (["cpu", "metal"] if platform.system() == "Darwin" else ["cpu"]):
+                  for component, span, expected in (("static",4096,4096),("ple",16384,8192),("experts",16384,8192)):
+                      args = [str(binary),backend,component,str(fd),"0",str(span),"4096"]
+                      result = subprocess.run(args, pass_fds=(fd,), capture_output=True, text=True, timeout=30, check=True)
+                      report = json.loads(result.stdout)
+                      assert report["schema"] == "korgis-native-payload-calibration-v1"
+                      assert report["component"] == component and report["requested_bytes"] == expected
+                      assert report["copy_verified"] is True and report["load_authorized"] is False
+                      assert report["physical_upper_bound"] is None and report["model_loaded"] is False
+                      (evidence / f"{backend}-{component}.json").write_text(result.stdout)
+                      print(result.stdout.strip())
+                  bad = subprocess.run([str(binary),backend,"experts",str(fd),"0","16384","0"],
+                      pass_fds=(fd,), capture_output=True, timeout=30)
+                  assert bad.returncode != 0
+          PY
       - name: Retain synthetic diagnostics
         uses: actions/upload-artifact@v4
         with:
@@ -92,7 +121,7 @@ jobs:
           sha="$(shasum -a 256 "$dest/korgis-qwen4-buffer-calibration" | awk '{print $1}')"
           jq -n --arg source "$(git rev-parse HEAD)" --arg tree "$(git rev-parse HEAD^{tree})" \
             --arg upstream "$(git -C upstream rev-parse HEAD)" --arg sha "$sha" \
-            '{schema:"korgis-native-buffer-calibration-artifact-v1",korgis_checkout_commit:$source,korgis_checkout_tree:$tree,upstream_commit:$upstream,binary_sha256:$sha,backend:"metal",allowed_mib:[8,32,128,256],model_loaded:false,inference_exercised:false,load_authorized:false}' \
+            '{schema:"korgis-native-buffer-calibration-artifact-v1",korgis_checkout_commit:$source,korgis_checkout_tree:$tree,upstream_commit:$upstream,binary_sha256:$sha,backend:"metal",allowed_mib:[8,32,128,256],payload_modes:["static","ple","experts"],model_loaded:false,inference_exercised:false,load_authorized:false}' \
             > "$dest/identity.json"
           cat "$dest/identity.json"
       - name: Retain pinned Mac calibration candidate
