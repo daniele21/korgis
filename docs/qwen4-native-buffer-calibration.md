@@ -14,11 +14,11 @@ The native candidate adds fixed static, PLE and expert byte-roundtrip modes. It 
 
 Physical suite `qwen4_native_qualification --suite all` uses a single verified hosted artifact, ordinary transient ResourceManager reservations for each bounded case (requested bytes plus explicit 256 MiB allowance, not a proven bound), continuous sampled host/swap/child footprint checks, 30s per-child deadline and deterministic termination/release. Fixed synthetic cases precede exact local static/PLE/expert byte copies. The original manifest and receipt must match; no writes to the model. The suite also reports the conservative canonical full-artifact+1 GiB-cache admission preview, never grants full load or computes an admission discount. Shared host evidence is exploratory, not a production cache or complete model graph qualification. Native hosted fixture tests are distinct from the Mac run.
 
-Target Mac suite now observed seven passing cases; exact physical results and limitations are maintained in the [Qwen4 workstream checkpoint](qwen4-native-buffer-calibration.md#physical-checkpoint--2026-12-05). This does not qualify the serving graph, complete cache or model-shaped resident envelope.
+Target Mac suite now observed seven passing cases; exact physical results and limitations are maintained in the [physical checkpoint](#physical-checkpoint--2026-12-05). This does not qualify the serving graph, complete cache or model-shaped resident envelope.
 
 ## Physical checkpoint — 2026-12-05
 
-Owner-approved shared-host experiments; model never downloaded again. Local receipt refresh [47531693014](https://github.com/daniele21/local-runner-infra/actions/runs/47531693014) streamed both existing shards and restored exact manifest `ec0f689348a300bad004fb50feccb67914a5ca1263111c33d544a2f2d82e250c`; stale file stamps only. Host ramp [47533207082](https://github.com/daniele21/local-runner-infra/actions/runs/47533207082) completed 2 GiB of real static payload, normal derived pressure, zero swap growth, ledger empty. See [host sampling](../qwen4-component-sampling.md).
+Owner-approved shared-host experiments; model never downloaded again. Local receipt refresh [47531693014](https://github.com/daniele21/local-runner-infra/actions/runs/47531693014) streamed both existing shards and restored exact manifest `ec0f689348a300bad004fb50feccb67914a5ca1263111c33d544a2f2d82e250c`; stale file stamps only. Host ramp [47533207082](https://github.com/daniele21/local-runner-infra/actions/runs/47533207082) completed 2 GiB of real static payload, normal derived pressure, zero swap growth, ledger empty. See [host sampling](qwen4-component-sampling.md).
 
 Physical native suite [47534591059](https://github.com/daniele21/local-runner-infra/actions/runs/47534591059), `local-mac-mini-3`, non-paravirtual Metal, 32 GiB. Source `b2d3ea3e4f283c45b62dcbe1b4aee4f92a867a48`, hosted build run 47534093803, checkout `8888d614c7efd3f0dd70100c462c7a788cda8060`, tree `638e9fbf1dec3554d50973fd96385f12f55576ba`, artifact 15939175412, ZIP SHA256 `20e6b5195bbdd1a40c381b7a17879e5dd8876c6b6918f04ab933b10702eeb8eb`. Seven cases PASS under transient ResourceManager admission, original guard, sampled host pressure normal, swap 0 throughout, empty ledger and private cleanup. Four listeners and one worker observed at start/end (not exclusive host qualification).
 
@@ -32,3 +32,120 @@ Physical native suite [47534591059](https://github.com/daniele21/local-runner-in
 256 MiB calibration: native process footprint 56,230,632 B before, 325,092,264 B touched, 56,509,160 B released; device available 26,800,144,384 -> 26,531,708,928 -> 26,800,144,384 B. Parent sampling can miss short-lived child peaks. Native phase observations, host estimates and device bytes overlap; none is a complete physical bound. No performance benchmark or full model load.
 
 **Full model preview still REJECT**: canonical partial floor 36,258,328,864 B (full GGUF bundle + configured 1 GiB cache), context/backend overhead/safety margin unavailable; host growth and OS reserve refusal. No load authorization or residency discount. Q4-5a primitive evidence does not establish production cache correctness or numerical graph equivalence; Q4-3/Q4-4/Q4-5c/Q4-5d remain blocked until qualified component geometry, simultaneous peak and actual managed load are demonstrated. Next: measure actual model-shaped static, KV/recurrent, compute, PLE and expert-cache/staging allocations (not repeated byte-only extrapolations), then consider ordinary managed admission using a conservative complete qualified envelope. Full integration and release gates, including #286, unchanged.
+
+## Earlier fit and placement evidence
+
+### Native allocation estimate before real inference
+
+Official `llama-fit-params --fit-print on` uses no_alloc metadata/context. The installer hashes the tool; the probe requires verified shards, binary and normal pressure. Fixed all-layer estimates are not RAM peaks. Compare context 1024 then 8192 only with headroom; never discount serving admission.
+
+
+### Operator evidence and next placement diagnostic
+
+Representative operator results for the same verified manifest and fit binary:
+32 GiB Apple Silicon; official v1.1.1; 1024 context: Metal weights 21657 MiB,
+Host weights 11320 MiB, context 88 MiB, compute 138 MiB; 8192 context:
+identical weights, context 263 MiB, compute 138 MiB. Both are no_alloc
+estimates only. Reclaimable pages before 8192 probe: 10.46 GiB; swap was
+unavailable. Current standalone canonical admission still refuses this
+model. No physical load evidence, and no inferred PLE resident discount.
+
+Use the same installed diagnostic with `--expert-placement cpu` to compare
+native `--cpu-moe` placement with default Metal placement at context 8192.
+This moves routed expert weights to CPU buffer types; it is not a bounded
+SSD cache and does not prove a smaller RAM working set. The diagnostic
+includes a canonical standalone admission preview using full bundle bytes
+plus native context/compute estimates, with other overhead unknown.
+A preview never authorizes inference, even if not rejected.
+
+Physical qualification must use managed admission and an isolated runtime,
+with the exact installed server binary and verified bundle, baseline host
+memory/swap, repeated bounded load/generate/unload, sampled backend RSS and
+physical footprint, process pageins/disk read counters, native rates and
+post-unload cleanup. Retain refusals as evidence. Stop at elevated pressure,
+unexpected swap growth, missing critical observations or lifecycle failure.
+The API now exports Darwin process physical footprint and cumulative disk
+and page-in counters scoped to the owning process. These are not exclusive
+Metal memory or physical SSD traffic; do not sum overlapping process scopes.
+Calibrate peak load and steady-state separately before changing admission.
+
+
+Serving now exposes the same CPU-expert placement as an explicitly
+selected v1.1.1 runtime option, not the registry default. Both placement
+variants remain subject to unchanged admission. MCB's initial Qwen4
+configuration requires `auto`; CPU placement needs its own qualified
+execution configuration and lineage.
+
+
+### Native CPU-mapped experts with a GPU cache (diagnostic only)
+
+Pinned upstream v1.1.1 `docs/moe-cache.md` explains that CPU experts
+remain unpinned under mmap and that a native GPU cache serves small
+decode batches. Large batches may still upload the experts they use.
+The cache is a device cache of host experts, not a hard physical RAM
+or SSD working-set cap. `src/llama-moe-cache.cpp` uses dummy allocation
+buffers during no_alloc; the fit result is not cache occupancy evidence.
+
+Run the same no-inference probe with CPU placement and cache 0, 1024 or
+2048 MiB. Cache CPU-share is fixed at zero for the diagnostic. The
+canonical standalone admission preview adds the entire cache request to
+full shard bytes and native context/compute estimates; no serving
+discount. The serving experiment requires ordinary CPU buffers (repack off).
+
+Both fit runs used the verified manifest and exact fit binary.
+
+
+### Operator CPU-placement observation and incomplete fit accounting
+
+Operator reports at context 8192, same verified artifact and tool:
+CPU placement at 0/1024/2048 MiB requested cache reports identical
+Metal model 2,559,574,016 bytes, Host model 14,151,581,696 bytes,
+KV/context 275,775,488 bytes, compute 193,986,560 bytes. Total reported
+16.001 GiB, not physical RAM. Host swap now measured 16,638,279,680
+bytes and unchanged across the observed endpoints. Available memory
+7.19–7.49 GiB; all canonical previews rejected. No inference.
+
+Pinned upstream `common/fit.cpp::common_get_device_memory_data_impl`
+drops buffer types that are neither host nor associated with model devices;
+`common_fit_measure` / `common_memory_breakdown_rows` instead include
+remaining buffer types. This is a confirmed limitation of the aggregate
+report, not proof which specific buffer explains the discrepancy. Both
+paths force no_alloc and load mode NONE. The separate Korgis
+`korgis-fit-buffers` tool uses the latter function, exact byte counts
+and explicit row kinds, without patching native serving. The installer
+builds and hashes it alongside the official tool. Use a fresh install
+root (never overwrite previous installation) and `--full-buffers`.
+Compare the serialized tensor payload with all reported buffers, and
+record cache budget differences; a remaining gap can include lazy or
+skipped tensors or allocation-layout differences, not a resident discount.
+A requested but unchanged cache is not proof of cache activation.
+
+
+Process telemetry correction: the macOS parent-death watchdog wraps the
+backend in a child process. The previous observation addressed the
+watchdog's PID, which was not a valid backend measurement. The managed
+process owner now resolves exactly one direct child via libproc, and
+resource observation fails closed if the child disappears or is ambiguous.
+Do not compare earlier watchdog-attributed values with corrected samples.
+
+
+### Small-model managed placement canary (deprioritized)
+
+OLMoE canary remains in the independent MoE pilot; use `moe_placement_canary`
+with verified artifact and binary. Preview by default, execute requires
+canonical admission. Not Qwen4 qualification; no retry on unchanged headroom.
+
+### Functional baseline and focused optimization
+
+Operator-reported successful HTTP generation on 32 GiB Apple Silicon:
+[PR #298 observation](https://github.com/daniele21/korgis/pull/298#issuecomment-7416072630).
+Exact Korgis checkout fe197f1; native reported build-1@1579b02; mmap,
+CPU experts, lazy on, ctx 1024, batch/ubatch 128, threads 8, auto GPU,
+fit on, response cache disabled, native cache absent. Load 32.635 s,
+30 prompt tokens at 9.487 t/s, 64 generated tokens at 9.388 t/s.
+Point RSS 5.18 GiB, system swap 31.77 GiB (no immediate pre-load baseline).
+The operator disabled host guard for this exploratory run. This proves
+functional generation only. No cleanup, residency or safe admission proof.
+
+CPU mmap requires ordinary CPU buffers (`--no-repack`). Compare cache 0/1024/2048 MiB with share 0; unchanged admission. Do not retry forced runs on unchanged swap.
+
