@@ -1,7 +1,7 @@
 # Qwen4 lazy tensor pilot
 
 Status: active
-Last reviewed: 2026-12-04
+Last reviewed: 2026-12-05
 Owner: GGUF artifact identity, llama-server adapter and resource admission
 Read when: qualifying Qwen4 text-only lazy loading or multi-shard artifacts
 
@@ -23,7 +23,7 @@ expert-streaming fork. No combined mode or memory discount is qualified.
 | Q4-2 | All-shard inventory, identity and conservative accounting | GGUF metadata / artifact owner | local artifact | yes | DONE |
 | Q4-3 | Text-only bounded target-Mac qualification | device evidence / managed lifecycle | Q4-1, Q4-2 | no | BLOCKED |
 | Q4-4 | Evidence-bound lazy resident envelope | memory_envelope / resource owner | Q4-3 | no | BLOCKED |
-| Q4-5a | Exact shard ranges and isolated bounded positional reader | GGUF metadata / native prototype / fixtures | Q4-2 | yes | ACTIVE |
+| Q4-5a | Exact shard ranges and isolated bounded positional reader | GGUF metadata / native prototype / fixtures | Q4-2 | yes | PHYSICAL PRIMITIVE PASS |
 | Q4-5b | Port explicit I/O to v1.1.1 cache/graph, preserving PLE | native backend | Q4-5a | yes | ACTIVE |
 | Q4-5c | Qualify bounded cache, staging and managed admission | native backend / resource owner | Q4-5b, Q4-4 | no | BLOCKED |
 | Q4-5d | Overlap GPU/I/O, improve prefill and cache policy | native backend | Q4-5c | no | BLOCKED |
@@ -173,3 +173,21 @@ Q4-5a: reader, PLE and CPU GGML PASS. Q4-5b: offsets/FDs, LRU banks, synced uplo
 [Mac fit 47441054682](https://github.com/daniele21/local-runner-infra/actions/runs/47441054682): 795603c, 3 no_alloc runs PASS; 1024/4096 ctx KV 92,372,992/171,016,192 B, compute 9,496,640/14,999,584 B; 1/2 GiB cache+staging 1,073,307,648/2,145,714,176 B. Metal recommended 26,800,603,136 B; swap unchanged. No physical bounds or discount.
 
 New opt-in `KORGIS_QWEN_PLE_FILE_ONLY=1` requires expert file-only + PLE pread; table metadata-only, original graph weights rejected. Candidate fit `--file-only` constructs compact graph without allocating payloads. Compare estimates on Mac; physical load still blocked.
+
+
+## Physical checkpoint — 2026-12-05
+
+Owner-approved shared-host experiments; model never downloaded again. Local receipt refresh [47531693014](https://github.com/daniele21/local-runner-infra/actions/runs/47531693014) streamed both existing shards and restored exact manifest `ec0f689348a300bad004fb50feccb67914a5ca1263111c33d544a2f2d82e250c`; stale file stamps only. Host ramp [47533207082](https://github.com/daniele21/local-runner-infra/actions/runs/47533207082) completed 2 GiB of real static payload, normal derived pressure, zero swap growth, ledger empty. See [host sampling](../qwen4-component-sampling.md).
+
+Physical native suite [47534591059](https://github.com/daniele21/local-runner-infra/actions/runs/47534591059), `local-mac-mini-3`, non-paravirtual Metal, 32 GiB. Source `b2d3ea3e4f283c45b62dcbe1b4aee4f92a867a48`, hosted build run 47534093803, checkout `8888d614c7efd3f0dd70100c462c7a788cda8060`, tree `638e9fbf1dec3554d50973fd96385f12f55576ba`, artifact 15939175412, ZIP SHA256 `20e6b5195bbdd1a40c381b7a17879e5dd8876c6b6918f04ab933b10702eeb8eb`. Seven cases PASS under transient ResourceManager admission, original guard, sampled host pressure normal, swap 0 throughout, empty ledger and private cleanup. Four listeners and one worker observed at start/end (not exclusive host qualification).
+
+| Physical native case | Requested payload / device storage | Observed outcome |
+| --- | ---: | --- |
+| Synthetic 8/32/128/256 MiB | 268,435,456 B maximum case | all copies verified, device available restored after each |
+| Real static prefix | 8,388,608 B | native upload/readback exact |
+| PLE first/last rows | 144 B, backend buffer 160 B | duplicate remap and readback exact; not full PLE graph |
+| Two selected down experts | 1,441,792 B | native selected read pipeline + Metal slot roundtrip exact, staging 10,092,544 B |
+
+256 MiB calibration: native process footprint 56,230,632 B before, 325,092,264 B touched, 56,509,160 B released; device available 26,800,144,384 -> 26,531,708,928 -> 26,800,144,384 B. Parent sampling can miss short-lived child peaks. Native phase observations, host estimates and device bytes overlap; none is a complete physical bound. No performance benchmark or full model load.
+
+**Full model preview still REJECT**: canonical partial floor 36,258,328,864 B (full GGUF bundle + configured 1 GiB cache), context/backend overhead/safety margin unavailable; host growth and OS reserve refusal. No load authorization or residency discount. Q4-5a primitive evidence does not establish production cache correctness or numerical graph equivalence; Q4-3/Q4-4/Q4-5c/Q4-5d remain blocked until qualified component geometry, simultaneous peak and actual managed load are demonstrated. Next: measure actual model-shaped static, KV/recurrent, compute, PLE and expert-cache/staging allocations (not repeated byte-only extrapolations), then consider ordinary managed admission using a conservative complete qualified envelope. Full integration and release gates, including #286, unchanged.
