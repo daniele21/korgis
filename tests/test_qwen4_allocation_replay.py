@@ -1,0 +1,72 @@
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from local_llm_server import qwen4_allocation_replay as replay
+from local_llm_server.resource_manager import AdmissionDecision
+
+
+def plan():
+    rows = [{"component": name, "bytes": size, "host_buffer": False}
+            for name, size in (("model", 300*replay._MIB), ("kv_recurrent", 8*replay._MIB),
+                               ("cache_staging", 16*replay._MIB), ("compute", 4*replay._MIB))]
+    return {"event": "plan", "fixture": False, "total_bytes": sum(r["bytes"] for r in rows),
+            "rows": rows}
+
+
+def test_plan_is_bounded_and_complete():
+    steps = replay.plan_steps(plan())
+    assert steps[0] == ("model", False, 256*replay._MIB)
+    assert steps[1] == ("model", False, 44*replay._MIB)
+    assert len(steps) == 5
+    with pytest.raises(ValueError):
+        replay.plan_steps(plan() | {"fixture": True})
+    bad = plan()
+    bad["rows"][0]["bytes"] = replay._TOTAL+1
+    with pytest.raises(ValueError):
+        replay.plan_steps(bad)
+
+
+def test_never_grants_a_refused_buffer():
+    manager = Mock()
+    manager.commit.return_value = SimpleNamespace(decision=AdmissionDecision.ADMIT)
+    manager.reserve.return_value = SimpleNamespace(decision=AdmissionDecision.REJECT, reason="refused")
+    channel = Mock()
+    channel.receive.side_effect = [plan(), {"event":"request","id":1,"bytes":replay._CHUNK}]
+    report = {}
+    with pytest.raises(ValueError, match="buffer_reservation_refused"):
+        replay.run_protocol(channel, manager, report=report, observe=lambda: {}, permit=Mock())
+    channel.send.assert_called_once_with("begin")
+    assert report["admission_refusal"] == "refused"
+
+
+def test_all_reservations_committed_before_release(monkeypatch):
+    steps = replay.plan_steps(plan())
+    held = 0
+    events = [plan()]
+    for i, (_, _, size) in enumerate(steps, 1):
+        held += size
+        events.extend([{"event":"request","id":i,"bytes":size},
+                       {"event":"allocated","id":i,"held_bytes":held,"footprint_bytes":held+1}])
+    events.extend([{"event":"held","id":len(steps),"held_bytes":held,"footprint_bytes":held+1},
+                   {"event":"released","id":len(steps),"held_bytes":0,"footprint_bytes":1}])
+    channel, manager = Mock(), Mock()
+    channel.receive.side_effect = events
+    manager.commit.return_value = manager.reserve.return_value = SimpleNamespace(decision=AdmissionDecision.ADMIT)
+    report = {"stages":[]}
+    monkeypatch.setattr(replay.time, "sleep", lambda _: None)
+    replay.run_protocol(channel, manager, report=report, observe=lambda: {}, permit=Mock())
+    assert len(report["stages"]) == len(steps)
+    assert manager.commit.call_count == len(steps)+1
+    assert channel.send.call_args_list[-1].args == ("release",)
+    assert report["released"]["held_bytes"] == 0
+
+
+def test_native_phase_checks_held_and_footprint():
+    event = {"event":"allocated","id":1,"held_bytes":100,"footprint_bytes":200}
+    assert replay.validate_phase(event,"allocated",1,100,100,200) == 100
+    with pytest.raises(ValueError):
+        replay.validate_phase(event,"allocated",1,100,100,199)
+    with pytest.raises(ValueError):
+        replay.validate_phase(event | {"id":2},"allocated",1,100,100,200)
