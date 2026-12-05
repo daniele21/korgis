@@ -61,6 +61,8 @@ Korgis `main` ancestry and a source manifest; the preview is in `dev`.
 requirements simply to collect evidence. See issue #255 for the bounded
 evidence campaign and the required integration path.
 
+For Qwen4 file-only qualification, use [the pilot](workstreams/qwen4-lazy-pilot.md#candidate-preflight). No load authorization.
+
 ## llama.cpp v1.0.0 — release-only representative Mac evidence
 
 This campaign is distinct from the deterministic Linux pinned-tag CLI smoke
