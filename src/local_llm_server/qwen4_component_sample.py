@@ -181,7 +181,8 @@ def _static_ranges(headers) -> tuple[tuple[int, int, int], ...]:
 def read_static_ramp(ranges, descriptors, *, manager, observe, reserve: int) -> dict:
     """Accumulate real weight bytes under ordinary incremental admission.
 
-    The private ledger is valid only on an exclusive experimental host.
+    The private ledger accounts only for this diagnostic. Shared-host samples
+    are exploratory, never proof of global reservation safety or runtime bounds.
     No allocation of the full model, backend or GPU is performed here.
     """
     if not manager.host_protection_enabled or sum(n for _, _, n in ranges) != _RAMP_CAP:
