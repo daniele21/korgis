@@ -34,9 +34,11 @@ from .resources_macos_native import read_native_process_counters
 _MIB = 1024**2
 _CAP = 8 * _MIB
 _CHUNK = _MIB
-_COMPONENTS = ("static_sample", "ple_rows", "routed_expert_sample", "static_ramp")
+_COMPONENTS = ("static_sample", "ple_rows", "routed_expert_sample", "static_ramp", "static_ramp_2gib")
 _RAMP_STAGES = (8 * _MIB, 32 * _MIB, 128 * _MIB, 256 * _MIB)
 _RAMP_CAP = _RAMP_STAGES[-1]
+_EXTENDED_STAGES = (*_RAMP_STAGES, 512 * _MIB, 1024 * _MIB, 2048 * _MIB)
+_RAMP_COMPONENTS = ("static_ramp", "static_ramp_2gib")
 _COUNTERS = ("process_physical_footprint_bytes", "process_counter_epoch",
              "process_pageins", "process_disk_read_bytes")
 
@@ -162,10 +164,10 @@ def _vm_breakdown() -> dict:
             "page_counts": {key: counters.get(key) for key in keys}}
 
 
-def _static_ranges(headers) -> tuple[tuple[int, int, int], ...]:
+def _static_ranges(headers, *, cap: int | None = None) -> tuple[tuple[int, int, int], ...]:
     """Collect a capped prefix of actual static tensors, never PLE or experts."""
     ranges = []
-    remaining = _RAMP_CAP
+    remaining = _RAMP_CAP if cap is None else cap
     for i, header in enumerate(headers):
         for tensor in header.tensors:
             if tensor.name == _TABLE or _ROUTED.fullmatch(tensor.name):
@@ -180,27 +182,35 @@ def _static_ranges(headers) -> tuple[tuple[int, int, int], ...]:
     raise ValueError("insufficient_static_payload_for_ramp")
 
 
-def read_static_ramp(ranges, descriptors, *, manager, observe, reserve: int) -> dict:
+def read_static_ramp(ranges, descriptors, *, manager, observe, reserve: int,
+                     stages: tuple[int, ...] | None = None) -> dict:
     """Accumulate real weight bytes under ordinary incremental admission.
 
     The private ledger accounts only for this diagnostic. Shared-host samples
     are exploratory, never proof of global reservation safety or runtime bounds.
     No allocation of the full model, backend or GPU is performed here.
     """
-    if not manager.host_protection_enabled or sum(n for _, _, n in ranges) != _RAMP_CAP:
+    stages = _RAMP_STAGES if stages is None else stages
+    if (not stages or stages != tuple(sorted(set(stages))) or stages[0] <= 0
+            or stages[-1] > _EXTENDED_STAGES[-1]
+            or not manager.host_protection_enabled
+            or sum(n for _, _, n in ranges) != stages[-1]):
         raise ValueError("invalid_ramp_scope")
     initial = observe()
     report = {"before": initial, "stages": [], "after_release": None,
               "payload_bytes_read": 0, "physical_upper_bound": None,
               "stop_reason": "completed", "admission_refusal": None,
-              "ledger_empty": False}
+              "ledger_empty": False, "sampled_peak_process_footprint_bytes":
+              initial["process"]["process_physical_footprint_bytes"],
+              "minimum_observed_available_bytes": initial["host"]["available_memory_bytes"],
+              "maximum_observed_swap_bytes": initial["host"]["swap_used_bytes"]}
     held = []
     reservations = []
     started = time.monotonic()
     index, used = 0, 0
     try:
         _guard(initial, initial, reserve)
-        for target in _RAMP_STAGES:
+        for target in stages:
             before = observe()
             _guard(before, initial, reserve)
             delta = target - report["payload_bytes_read"]
@@ -229,6 +239,12 @@ def read_static_ramp(ranges, descriptors, *, manager, observe, reserve: int) -> 
                 if used == length:
                     index, used = index + 1, 0
                 sample = observe()
+                report["sampled_peak_process_footprint_bytes"] = max(
+                    report["sampled_peak_process_footprint_bytes"], sample["process"]["process_physical_footprint_bytes"])
+                report["minimum_observed_available_bytes"] = min(
+                    report["minimum_observed_available_bytes"], sample["host"]["available_memory_bytes"])
+                report["maximum_observed_swap_bytes"] = max(
+                    report["maximum_observed_swap_bytes"], sample["host"]["swap_used_bytes"])
                 _guard(sample, initial, reserve)
             decision = manager.commit(key)
             report["stages"].append({"held_payload_bytes": target, "before": before,
@@ -325,7 +341,8 @@ def probe(candidate_dir: Path, *, expected_source: str, expected_tree: str,
               "identity": None, "model_manifest_sha256": None, "observation": None,
               "bundle_diagnostic": None,
               "scope": "bounded_host_payload_sample_not_runtime",
-              "payload_cap_bytes": _RAMP_CAP if component == "static_ramp" else _CAP,
+              "payload_cap_bytes": (_EXTENDED_STAGES[-1] if component == "static_ramp_2gib"
+                                    else _RAMP_CAP if component == "static_ramp" else _CAP),
               "load_authorized": False, "resident_discount_applied": False,
               "inference_exercised": False, "device_memory_safety_claim": False,
               "metal_allocation_exercised": False}
@@ -361,8 +378,9 @@ def probe(candidate_dir: Path, *, expected_source: str, expected_tree: str,
             _guard(sample, initial, reserve)
             return sample
 
-        if component == "static_ramp":
-            ranges = _static_ranges(headers)
+        if component in _RAMP_COMPONENTS:
+            stages = _EXTENDED_STAGES if component == "static_ramp_2gib" else _RAMP_STAGES
+            ranges = _static_ranges(headers, cap=stages[-1])
             manager = ResourceManager(settings.budget, host_observer=observer)
 
             def observe_ramp():
@@ -376,7 +394,7 @@ def probe(candidate_dir: Path, *, expected_source: str, expected_tree: str,
                     _check_stamp(fd, receipt.shards[index])
                     descriptors[index] = fd
                 observation = read_static_ramp(ranges, descriptors, manager=manager,
-                                               observe=observe_ramp, reserve=reserve)
+                                               observe=observe_ramp, reserve=reserve, stages=stages)
                 for index, fd in descriptors.items():
                     _check_stamp(fd, receipt.shards[index])
         else:
@@ -390,7 +408,7 @@ def probe(candidate_dir: Path, *, expected_source: str, expected_tree: str,
                 os.close(fd)
         if not receipt.matches_file(path):
             raise ValueError("bundle_changed_during_sample")
-        if component == "static_ramp" and observation["stop_reason"] != "completed":
+        if component in _RAMP_COMPONENTS and observation["stop_reason"] != "completed":
             report.update(reason=observation["stop_reason"], observation=observation)
         else:
             report.update(status="observed", reason="diagnostic_only", observation=observation)

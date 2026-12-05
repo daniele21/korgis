@@ -27,3 +27,9 @@ Receipt failures now distinguish missing shards, stale stamps, manifest mismatch
 ## Explicit stale receipt repair
 
 The owner-approved, separate `python -m local_llm_server.qwen4_receipt_refresh --confirm-local-rehash` operation streams the two existing local shards using canonical bundle verification (35,184,587,040 bytes total, 1 MiB hash chunks). It requires the exact existing registry/receipt path match, sizes and pinned manifest, then saves only if content identity still matches and the old receipt remains unchanged. This is not a memory probe; page cache may be affected. Use a separate bounded trusted Mac task, no concurrent receipt writers or model file changes. No download, model modification or load.
+
+## Extended shared-host ramp (separate reviewed scope)
+
+Physical run [47529590972](https://github.com/daniele21/local-runner-infra/actions/runs/47529590972) completed all four original stages after receipt refresh: 256 MiB held, measured process footprint 25,641,488 -> 297,321,312 bytes, available host estimate 9,056,534,528 -> 9,039,872,000 bytes, zero swap change, normal derived pressure, empty ledger. No other runner workers observed; four registrations active. Evidence is exploratory, not causality or runtime bounds.
+
+The new explicit `static_ramp_2gib` component adds cumulative 512/1024/2048 MiB stages to the original 8/32/128/256 MiB sequence. Same canonical incremental admission, 8 MiB read cap per chunk, 60-second cooperative deadline, 90-second supervisor, guard/headroom and swap growth limits. Stop and retain partial evidence on refusal; report sampled extrema, not a physical bound. No model download, Metal or inference. Do not silently enlarge the original component's scope. A separately reviewed owner-only runner request must pin the extended component and cap. The test may refuse before 2 GiB and must not be forced past a reservation refusal.

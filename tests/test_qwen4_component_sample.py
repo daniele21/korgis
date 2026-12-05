@@ -164,3 +164,33 @@ def test_bundle_diagnostic_distinguishes_stale_and_wrong_manifest(tmp_path, monk
     second.unlink()
     missing, result = sample.inspect_local_bundle(store, "a"*64)
     assert result is None and missing["reason"] == "receipt_shard_missing"
+
+
+def test_extended_ramp_fixed_cap_and_partial_refusal(tmp_path, monkeypatch):
+    from local_llm_server import qwen4_component_sample as sample
+    from local_llm_server.resource_manager import ResourceManager
+    from local_llm_server.resources import ResourceBudget, ResourceValue, ResourceValueSource, SystemResourceSnapshot
+
+    assert sample._EXTENDED_STAGES[-3:] == (512 * _MIB, 1024 * _MIB, 2048 * _MIB)
+    assert sample._RAMP_CAP == 256 * _MIB
+    monkeypatch.setattr(sample, "_CAP", 8)
+    def measured(n):
+        return ResourceValue(n, ResourceValueSource.MEASURED, "bytes")
+    snapshot = SystemResourceSnapshot(captured_at_monotonic=0.0, platform="darwin",
+        total_memory_bytes=measured(32*1024**3), available_memory_bytes=measured(8*1024**3),
+        accelerator_memory_bytes=ResourceValue.unavailable("bytes"), process_rss_bytes=measured(0))
+    p = tmp_path / "weights"
+    p.write_bytes(b"a" * 2048)
+    stages = (8, 32, 128, 256, 512, 1024, 2048)
+    manager = ResourceManager(ResourceBudget(800), host_observer=SimpleNamespace(snapshot=lambda: snapshot))
+    with p.open("rb") as f:
+        out = sample.read_static_ramp(((0, 0, 2048),), {0: f.fileno()},
+            manager=manager, observe=observation, reserve=_RESERVE, stages=stages)
+    assert out["payload_bytes_read"] == 512
+    assert out["stop_reason"] == "admission_refused"
+    assert out["sampled_peak_process_footprint_bytes"] == 100
+    assert out["ledger_empty"]
+    assert not manager.snapshot()
+    with pytest.raises(ValueError, match="invalid_ramp_scope"):
+        sample.read_static_ramp(((0, 0, 2048),), {}, manager=manager,
+            observe=observation, reserve=_RESERVE, stages=(2048, 512))
