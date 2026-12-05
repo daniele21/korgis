@@ -7,6 +7,7 @@
 #include "common.h"
 #ifdef KORGIS_QWEN_ALLOCATION_REPLAY
 #include "qwen4_allocation_replay.h"
+#include "ggml-cpu.h"
 #endif
 
 #include <cstdint>
@@ -155,23 +156,27 @@ int main(int argc, char ** argv) {
             "KORGIS_QWEN_ADAPTIVE_PREFILL", "KORGIS_QWEN_IO_PIPELINE", "KORGIS_QWEN_IO_WORKERS"}) {
         if (std::getenv(name)) return 2;
     }
-    llama_backend_init();
-    int rc = 2;
-    try {
-        if (!std::strcmp(argv[1], "--fixture")) {
-            auto dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
-            if (!dev) throw std::runtime_error("fixture CPU unavailable");
-            auto buft = ggml_backend_dev_buffer_type(dev);
-            rc = korgis::replay::run({{"model",buft,8*korgis::replay::mib},
+    // The CPU-only protocol fixture must not enumerate or initialize Metal.
+    // The real model-shaped rehearsal still uses ordinary llama backend init.
+    if (!std::strcmp(argv[1], "--fixture")) {
+        try {
+            auto buft = ggml_backend_cpu_buffer_type();
+            return korgis::replay::run({{"model",buft,8*korgis::replay::mib},
                 {"kv_recurrent",buft,4*korgis::replay::mib},
                 {"cache_staging",buft,8*korgis::replay::mib},
                 {"compute",buft,4*korgis::replay::mib}}, true);
-        } else {
-            if (setenv("KORGIS_QWEN_FILE_ONLY", "1", 1) ||
-                setenv("KORGIS_QWEN_PLE_PREAD", "1", 1) ||
-                setenv("KORGIS_QWEN_PLE_FILE_ONLY", "1", 1)) throw std::runtime_error("env setup");
-            rc = measure(argv[1], 1024, 1024, true);
+        } catch (const std::exception &) {
+            std::cerr << "CPU fixture allocation rehearsal failed\n";
+            return 2;
         }
+    }
+    llama_backend_init();
+    int rc = 2;
+    try {
+        if (setenv("KORGIS_QWEN_FILE_ONLY", "1", 1) ||
+            setenv("KORGIS_QWEN_PLE_PREAD", "1", 1) ||
+            setenv("KORGIS_QWEN_PLE_FILE_ONLY", "1", 1)) throw std::runtime_error("env setup");
+        rc = measure(argv[1], 1024, 1024, true);
     } catch (const std::exception &) {
         std::cerr << "candidate allocation rehearsal failed\n";
     }

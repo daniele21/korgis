@@ -63,13 +63,21 @@ jobs:
           from pathlib import Path
           binary = Path(os.environ["RUNNER_TEMP"]) / "qwen4-replay-build/bin/korgis-qwen4-allocation-replay"
           grants = "begin\n" + "".join(f"admit {i}\n" for i in range(1,5)) + "release\n"
-          ok = subprocess.run([str(binary),"--fixture"], input=grants, text=True, capture_output=True, timeout=30, check=True)
+          def fixture(commands, check=False):
+              try:
+                  return subprocess.run([str(binary),"--fixture"], input=commands, text=True, capture_output=True, timeout=30, check=check)
+              except subprocess.TimeoutExpired as exc:
+                  # Fixed synthetic fixture only; retain bounded protocol progress for diagnosis.
+                  print("CPU fixture timeout stdout:", (exc.stdout or b"")[-4096:])
+                  print("CPU fixture timeout stderr:", (exc.stderr or b"")[-1024:])
+                  raise
+          ok = fixture(grants, check=True)
           events = [json.loads(line) for line in ok.stdout.splitlines()]
           assert events[0]["event"] == "plan" and events[0]["fixture"] is True
           assert events[0]["total_bytes"] == 24*1024**2
           assert [e["event"] for e in events] == ["plan"]+["request","allocated"]*4+["held","released"]
           assert events[-2]["held_bytes"] >= events[0]["total_bytes"] and events[-1]["held_bytes"] == 0
-          refused = subprocess.run([str(binary),"--fixture"], input="begin\nadmit 1\nstop\n", text=True, capture_output=True, timeout=30)
+          refused = fixture("begin\nadmit 1\nstop\n")
           assert refused.returncode != 0
           assert [json.loads(line)["event"] for line in refused.stdout.splitlines()] == ["plan","request","allocated","request"]
           print("replay handshake and refusal PASS")
