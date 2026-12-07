@@ -371,7 +371,8 @@ def optional_vm_breakdown() -> dict | None:
 
 def execute(binary: Path, path: Path, *, observer, manager, reserve: int,
             warning_trial: bool = False, protocol=run_protocol,
-            command_builder=None, stabilize_normal=False) -> dict:
+            command_builder=None, stabilize_normal=False, total_timeout: float = 180,
+            cancelled=None) -> dict:
     baseline = sample_host(observer)
     previous = baseline
     report = {"status": "blocked", "reason": "not_checked", "baseline": baseline,
@@ -391,6 +392,8 @@ def execute(binary: Path, path: Path, *, observer, manager, reserve: int,
 
     def observe():
         nonlocal previous
+        if cancelled is not None and cancelled():
+            raise ValueError("replay_cancelled_before_ready")
         current = sample_host(observer)
         try:
             record_guard_sample(report, current, baseline, reserve, warning_trial=warning_trial, previous=previous)
@@ -399,7 +402,7 @@ def execute(binary: Path, path: Path, *, observer, manager, reserve: int,
             if report["vm_at_stop"] is None:
                 report["vm_at_stop"] = optional_vm_breakdown()
             raise
-        if time.monotonic()-started > 180:
+        if time.monotonic()-started > total_timeout:
             raise ValueError("replay_total_timeout")
         if child is not None and child.poll() is None:
             value = read_native_process_counters(child.pid)["process_physical_footprint_bytes"]
@@ -413,6 +416,8 @@ def execute(binary: Path, path: Path, *, observer, manager, reserve: int,
         return current
 
     try:
+        if cancelled is not None and cancelled():
+            raise ValueError("replay_cancelled_before_ready")
         record_guard_sample(report, baseline, baseline, reserve, warning_trial=warning_trial)
         decision = manager.reserve("metadata", _METADATA_ALLOWANCE, kind=ReservationKind.TRANSIENT)
         if decision.decision is not AdmissionDecision.ADMIT:
