@@ -114,19 +114,22 @@ class HTTPTrial:
                 time.sleep(.1)
             else:
                 raise ValueError("guarded_http_health_timeout")
-            start = time.monotonic()
-            status, data = self._request("POST", "/v1/chat/completions",
-                                         payload=_REQUEST, timeout=24)
-            if status != 200:
-                raise ValueError("guarded_http_completion_rejected")
-            evidence = validate_response(json.loads(data))
-            evidence["elapsed_seconds"] = time.monotonic()-start
-            self.future.set_result(evidence)
+            self.future.set_result(self.exercise())
         except (OSError, ValueError, http.client.HTTPException) as exc:
             reason = str(exc) if isinstance(exc, ValueError) else ""
             self.future.set_exception(ValueError(
                 reason if re.fullmatch(r"guarded_http_[a-z0-9_]+", reason)
                 else "guarded_http_transport_failure"))
+
+    def exercise(self) -> dict:
+        start = time.monotonic()
+        status, data = self._request("POST", "/v1/chat/completions",
+                                     payload=_REQUEST, timeout=24)
+        if status != 200:
+            raise ValueError("guarded_http_completion_rejected")
+        evidence = validate_response(json.loads(data))
+        evidence["elapsed_seconds"] = time.monotonic()-start
+        return evidence
 
     def start(self) -> None:
         self.thread = threading.Thread(target=self._call, daemon=True)
@@ -150,7 +153,8 @@ class HTTPTrial:
             return listener.connect_ex(("127.0.0.1", self.port)) != 0
 
 
-def probe(root: Path, model_path: Path, *, source: str, tree: str) -> dict:
+def probe(root: Path, model_path: Path, *, source: str, tree: str,
+          trial: HTTPTrial | None = None) -> dict:
     report = {
         "schema": "korgis-qwen4-supervised-http-v1", "status": "blocked",
         "scope": "one_loopback_request_under_transient_admission",
@@ -159,7 +163,7 @@ def probe(root: Path, model_path: Path, *, source: str, tree: str) -> dict:
         "profile": {"context_tokens": 4096, "batch_tokens": 32, "ubatch_tokens": 8,
                     "parallel": 1, "cache_mib": 1024, "io_workers": 2, "thinking": False},
     }
-    trial = HTTPTrial()
+    trial = trial if trial is not None else HTTPTrial()
     try:
         if platform.system() != "Darwin" or platform.machine() != "arm64":
             raise ValueError("apple_silicon_required")
