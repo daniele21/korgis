@@ -181,7 +181,9 @@ class ArtifactVerificationReceipt:
         )
 
     @classmethod
-    def for_gguf_bundle(cls, logical_id: str, artifact_path: str | Path) -> "ArtifactVerificationReceipt":
+    def for_gguf_bundle(
+        cls, logical_id: str, artifact_path: str | Path, *, avoid_cache: bool = False,
+    ) -> "ArtifactVerificationReceipt":
         from .gguf_metadata import bundle_headers
 
         if not is_numbered_gguf(artifact_path):
@@ -189,7 +191,8 @@ class ArtifactVerificationReceipt:
         paths = gguf_shard_paths(artifact_path)
         before = tuple(ArtifactShardStamp.from_file(p, "0" * 64) for p in paths)
         bundle_headers(paths[0])
-        shards = tuple(ArtifactShardStamp.from_file(p, sha256_file(p)) for p in paths)
+        hash_options = {"avoid_cache": True} if avoid_cache else {}
+        shards = tuple(ArtifactShardStamp.from_file(p, sha256_file(p, **hash_options)) for p in paths)
         if not all(s.matches(p) and old.matches(p) for s, old, p in zip(shards, before, paths)):
             raise ValueError("gguf_bundle_changed_during_verification")
         first = shards[0]
@@ -303,11 +306,14 @@ def identify_resolved_artifact(
     )
 
 
-def sha256_file(path: str | Path, *, chunk_size: int = 1024 * 1024) -> str:
+def sha256_file(path: str | Path, *, chunk_size: int = 1024 * 1024, avoid_cache: bool = False) -> str:
     """Explicitly hash a concrete artifact file; never called implicitly by UI refresh."""
     artifact = Path(path)
     hasher = hashlib.sha256()
     with artifact.open("rb") as handle:
+        if avoid_cache:
+            import fcntl
+            fcntl.fcntl(handle.fileno(), fcntl.F_NOCACHE, 1)
         while chunk := handle.read(chunk_size):
             hasher.update(chunk)
     return hasher.hexdigest()

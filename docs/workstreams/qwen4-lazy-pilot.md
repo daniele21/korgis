@@ -125,3 +125,27 @@ Both authenticated responses matched the expected answers. Ctrl-C closed
 the listener, removed the credentials and emptied the reservation ledger.
 No swap growth was observed. This is a local interactive diagnostic.
 Managed product serving and the full MCB smoke are separate checkpoints.
+
+## Supervised session through the Korgis CLI
+
+Select the experimental session explicitly from `serve`. Korgis resolves the
+model from its local registry and reuses a matching bundle receipt. A missing
+or invalid receipt triggers an uncached verification of both local shards.
+
+```bash
+uv run --frozen local-llm serve \
+  --model qwen4-35b-a3b-ud-q4km --no-download \
+  --qwen4-supervised-candidate "$candidate" \
+  --qwen4-build "$build_commit" "$build_tree" \
+  --qwen4-listen-seconds 600 --port 1236
+```
+
+Use the commit and tree of the verified native build. After readiness, the CLI
+prints the loopback URL and a curl command for `/v1/models`. Send
+`qwen4-35b-a3b-ud-q4km` in the OpenAI request's `model` field.
+
+If the initial host window detects compressor growth or paging, the CLI gives
+the host up to 40 seconds to produce a quiet window before starting a worker.
+Each window uses the existing admission criteria. The live guard still runs
+throughout the session. Managed residency and the admin API remain separate
+from this experimental CLI mode.

@@ -19,6 +19,7 @@ import sys
 import threading
 import time
 
+from .artifact_identity import ArtifactVerificationReceipt
 from .artifact_verification import ArtifactVerificationStore
 from .qwen4_allocation_replay import execute, preflight_window
 from .qwen4_candidate_preflight import _MODEL_ID, candidate_identity
@@ -29,6 +30,7 @@ from .resource_policy import ResourcePolicySettings
 from .resources_macos import MacOSResourceObserver
 
 _ALIAS = "qwen4-streaming-1g"
+QWEN4_REGISTRY_KEY = "qwen4-35b-a3b-ud-q4km"
 _MAX_RESPONSE = 65536
 _CONTENT = {"day": "Tuesday"}
 _REQUEST = {
@@ -48,14 +50,14 @@ _REQUEST = {
 }
 
 
-def validate_response(payload: dict) -> dict:
+def validate_response(payload: dict, *, model_alias: str = _ALIAS) -> dict:
     try:
         choice, = payload["choices"]
         answer = json.loads(choice["message"]["content"])
         usage = payload["usage"]
         prompt = usage["prompt_tokens"]
         generated = usage["completion_tokens"]
-        if (payload["model"] != _ALIAS or answer != _CONTENT
+        if (payload["model"] != model_alias or answer != _CONTENT
                 or choice["finish_reason"] != "stop"
                 or type(prompt) is not int or not 1 <= prompt <= 4096
                 or type(generated) is not int or not 1 <= generated <= 64):
@@ -72,8 +74,9 @@ class HTTPTrial:
     scope = "one_loopback_request_under_transient_admission"
     records_completion = True
 
-    def __init__(self, *, port: int = 0) -> None:
+    def __init__(self, *, port: int = 0, model_alias: str = _ALIAS) -> None:
         self.requested_port = port
+        self.model_alias = model_alias
         self.port = None
         self.key = secrets.token_urlsafe(32)
         self.future = Future()
@@ -92,7 +95,7 @@ class HTTPTrial:
         env.update(KORGIS_QWEN_GUARDED_HTTP="1", KORGIS_QWEN_FILE_ONLY="1",
                    KORGIS_QWEN_PLE_PREAD="1", KORGIS_QWEN_PLE_FILE_ONLY="1",
                    KORGIS_QWEN_IO_PIPELINE="1", KORGIS_QWEN_IO_WORKERS="2")
-        return [str(binary), "--model", str(model), "--alias", _ALIAS,
+        return [str(binary), "--model", str(model), "--alias", self.model_alias,
                 "--host", "127.0.0.1", "--port", str(self.port),
                 "--api-key-file", str(key_file), "--offline", "--no-mmproj",
                 "--ctx-size", "4096", "--batch-size", "32", "--ubatch-size", "8",
@@ -138,10 +141,10 @@ class HTTPTrial:
     def exercise(self) -> dict:
         start = time.monotonic()
         status, data = self._request("POST", "/v1/chat/completions",
-                                     payload=_REQUEST, timeout=24)
+                                     payload=dict(_REQUEST, model=self.model_alias), timeout=24)
         if status != 200:
             raise ValueError("guarded_http_completion_rejected")
-        evidence = validate_response(json.loads(data))
+        evidence = validate_response(json.loads(data), model_alias=self.model_alias)
         evidence["elapsed_seconds"] = time.monotonic()-start
         return evidence
 
@@ -176,8 +179,8 @@ class HTTPSession(HTTPTrial):
     scope = "bounded_loopback_session_under_transient_admission"
     records_completion = False
 
-    def __init__(self, *, port: int, duration: int, curl_config: Path) -> None:
-        super().__init__(port=port)
+    def __init__(self, *, port: int, duration: int, curl_config: Path, model_alias: str = _ALIAS) -> None:
+        super().__init__(port=port, model_alias=model_alias)
         if not 1 <= port <= 65535 or not 1 <= duration <= 1800:
             raise ValueError("guarded_http_invalid_session_limits")
         self.duration = duration
@@ -283,10 +286,40 @@ def probe_with_quiet_wait(root: Path, model: Path, *, source: str, tree: str,
     while True:
         result = probe(root, model, source=source, tree=tree, trial=trial)
         remaining = deadline - time.monotonic()
+        preflight_reason = result.get("shadow_preflight", {}).get("reason")
         if (remaining <= 0 or result["reason"] != "guarded_http_host_preflight_refused"
-                or result.get("shadow_preflight", {}).get("reason") != "paging_or_swap_growth_observed"):
+                or result.get("observation") is not None
+                or preflight_reason not in ("paging_or_swap_growth_observed", "compressor_growth_observed")):
             return result
         time.sleep(min(2, remaining))
+
+
+def run_http_probe(root: Path, model: Path, *, source: str, tree: str,
+                   trial: HTTPTrial | None, wait_seconds: int) -> dict:
+    handlers = {}
+    if isinstance(trial, HTTPSession):
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            handlers[sig] = signal.signal(sig, trial.request_stop)
+    try:
+        return probe_with_quiet_wait(root, model, source=source, tree=tree,
+                                     trial=trial, wait_seconds=wait_seconds)
+    finally:
+        for sig, previous in handlers.items():
+            signal.signal(sig, previous)
+
+
+def verify_session_bundle(model: Path) -> None:
+    if platform.system() != "Darwin" or platform.machine() != "arm64":
+        raise ValueError("apple_silicon_required")
+    store = ArtifactVerificationStore()
+    existing = store.valid_for_file(_MODEL_ID, model)
+    if existing is not None and existing.sha256 == _MANIFEST and len(existing.shards) == 2:
+        return
+    print("Verifying both local Qwen4 shards.", file=sys.stderr, flush=True)
+    receipt = ArtifactVerificationReceipt.for_gguf_bundle(_MODEL_ID, model, avoid_cache=True)
+    if receipt.sha256 != _MANIFEST or len(receipt.shards) != 2 or not receipt.matches_file(model):
+        raise ValueError("unexpected_qwen4_bundle_manifest")
+    store.save(receipt)
 
 
 def main() -> int:
@@ -301,12 +334,11 @@ def main() -> int:
     parser.add_argument("--port", type=int)
     parser.add_argument("--curl-config", type=Path, help="New owner-only curl config for session authentication")
     parser.add_argument("--wait-for-quiet-seconds", type=int, default=0,
-                        help="Briefly resample paging refusals before any worker starts")
+                        help="Briefly resample paging or compression before any worker starts")
     args = parser.parse_args()
     if not 0 <= args.wait_for_quiet_seconds <= 60:
         parser.error("--wait-for-quiet-seconds must be between 0 and 60")
     trial = None
-    handlers = {}
     if args.listen_seconds is not None:
         if not 1 <= args.listen_seconds <= 1800 or args.curl_config is None:
             parser.error("--listen-seconds requires 1–1800 seconds and --curl-config")
@@ -314,18 +346,12 @@ def main() -> int:
             parser.error("--port must be between 1 and 65535")
         trial = HTTPSession(port=args.port or 1236, duration=args.listen_seconds,
                             curl_config=args.curl_config.expanduser().absolute())
-        for sig in (signal.SIGINT, signal.SIGTERM):
-            handlers[sig] = signal.signal(sig, trial.request_stop)
     elif args.port is not None or args.curl_config is not None:
         parser.error("--port and --curl-config require --listen-seconds")
-    try:
-        evidence = probe_with_quiet_wait(
-            args.candidate_dir, args.model_path, source=args.expected_source, tree=args.expected_tree,
-            trial=trial, wait_seconds=args.wait_for_quiet_seconds,
-        )
-    finally:
-        for sig, previous in handlers.items():
-            signal.signal(sig, previous)
+    evidence = run_http_probe(
+        args.candidate_dir, args.model_path, source=args.expected_source, tree=args.expected_tree,
+        trial=trial, wait_seconds=args.wait_for_quiet_seconds,
+    )
     print(json.dumps(evidence, sort_keys=True))
     return 0 if evidence["status"] == "observed" else 2
 

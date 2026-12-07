@@ -1,8 +1,10 @@
 import json
+import sys
 from unittest.mock import MagicMock
 
 import pytest
 
+from local_llm_server import cli, qwen4_http_probe as http_probe
 from local_llm_server.qwen4_http_probe import _ALIAS, HTTPSession, HTTPTrial, validate_response
 
 
@@ -28,15 +30,16 @@ def test_http_trial_binds_loopback_with_fixed_profile_and_private_key(tmp_path, 
     ({"day": "Monday"}, "stop", False),
     ({"day": "Tuesday"}, "length", False),
 ])
-def test_completion_requires_exact_answer_and_normal_stop(answer, stop, accepted):
-    payload = {"model": _ALIAS, "choices": [{"message": {"content": json.dumps(answer)},
+@pytest.mark.parametrize("model_alias", [_ALIAS, http_probe.QWEN4_REGISTRY_KEY])
+def test_completion_requires_exact_answer_and_normal_stop(answer, stop, accepted, model_alias):
+    payload = {"model": model_alias, "choices": [{"message": {"content": json.dumps(answer)},
                                             "finish_reason": stop}],
                "usage": {"prompt_tokens": 23, "completion_tokens": 6}}
     if accepted:
-        assert validate_response(payload)["output_contract_passed"] is True
+        assert validate_response(payload, model_alias=model_alias)["output_contract_passed"] is True
     else:
         with pytest.raises(ValueError, match="guarded_http_invalid_completion"):
-            validate_response(payload)
+            validate_response(payload, model_alias=model_alias)
 
 
 def test_session_publishes_private_curl_config_and_removes_it(tmp_path, monkeypatch, capsys):
@@ -76,3 +79,65 @@ def test_stop_before_readiness_prevents_session(tmp_path):
     assert trial.cancelled_before_ready()
     with pytest.raises(ValueError, match="guarded_http_session_cancelled"):
         trial.exercise()
+
+
+@pytest.mark.parametrize("reason", ["compressor_growth_observed", "paging_or_swap_growth_observed"])
+def test_quiet_wait_retries_only_before_worker_start(tmp_path, monkeypatch, reason):
+    transient = {"reason": "guarded_http_host_preflight_refused", "observation": None,
+                 "shadow_preflight": {"reason": reason}}
+    observed = {"reason": "diagnostic_only", "observation": {}}
+    calls = iter((transient, observed))
+    monkeypatch.setattr(http_probe, "probe", lambda *args, **kwargs: next(calls))
+    monkeypatch.setattr(http_probe.time, "sleep", lambda _: None)
+    assert http_probe.probe_with_quiet_wait(
+        tmp_path, tmp_path / "model", source="a", tree="b", trial=None, wait_seconds=40,
+    ) == observed
+
+
+def test_quiet_wait_does_not_retry_hard_pressure_refusal(tmp_path, monkeypatch):
+    blocked = {"reason": "guarded_http_host_preflight_refused", "observation": None,
+               "shadow_preflight": {"reason": "derived_pressure_gate"}}
+    calls = iter((blocked,))
+    monkeypatch.setattr(http_probe, "probe", lambda *args, **kwargs: next(calls))
+    assert http_probe.probe_with_quiet_wait(
+        tmp_path, tmp_path / "model", source="a", tree="b", trial=None, wait_seconds=40,
+    ) == blocked
+
+
+def test_serve_dispatches_supervised_session_only_when_selected(monkeypatch, tmp_path):
+    product = MagicMock()
+    supervised = MagicMock(return_value=0)
+    monkeypatch.setattr(cli, "_cmd_serve", product)
+    monkeypatch.setattr(cli, "_cmd_qwen4_serve", supervised)
+    model_args = ["local-llm", "serve", "--model", http_probe.QWEN4_REGISTRY_KEY]
+    monkeypatch.setattr(sys, "argv", model_args)
+    cli.main()
+    product.assert_called_once()
+    supervised.assert_not_called()
+
+    monkeypatch.setattr(sys, "argv", [*model_args, "--qwen4-supervised-candidate", str(tmp_path),
+                                     "--qwen4-build", "commit", "tree", "--port", "1236"])
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code == 0
+    product.assert_called_once()
+    supervised.assert_called_once()
+    args = supervised.call_args.args[0]
+    assert args.qwen4_supervised_candidate == tmp_path
+    assert args.qwen4_build == ["commit", "tree"]
+    assert args.port == 1236
+
+
+def test_supervised_serve_rejects_admin_flag_before_launch(monkeypatch, tmp_path, capsys):
+    supervised = MagicMock()
+    monkeypatch.setattr(cli, "_cmd_qwen4_serve", supervised)
+    monkeypatch.setattr(sys, "argv", [
+        "local-llm", "serve", "--model", http_probe.QWEN4_REGISTRY_KEY,
+        "--qwen4-supervised-candidate", str(tmp_path), "--qwen4-build", "commit", "tree",
+        "--enable-admin-api",
+    ])
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code == 2
+    assert "unsupported with --qwen4-supervised-candidate: --enable-admin-api" in capsys.readouterr().err
+    supervised.assert_not_called()
