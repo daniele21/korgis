@@ -107,3 +107,21 @@ match and schema validity both 1.0, zero observed swap growth, clean
 worker exit, occupied port released and empty reservation ledger.
 The controlled one-case profile is distinct from the MCB smoke tier.
 Managed product activation and the full structured-output smoke remain open.
+
+## Bounded interactive loopback session
+
+The supervised HTTP probe also accepts `--listen-seconds`, `--port` and
+`--curl-config`. Use the same verified candidate and GGUF receipt as the
+one-request probe. A session binds to loopback with one slot and the same
+native allocation grants and host guard. The default port is 1236;
+the session can last at most 1,800 seconds. The owner-only curl config
+appears only after HTTP readiness and is removed after shutdown.
+Ctrl-C asks the supervisor to stop the worker and release the ledger.
+The one-request probe remains the default explicit confirmation mode.
+
+The physical M6 smoke sent two authenticated completions with an idle
+interval between them. The unauthenticated completion returned 401.
+Both authenticated responses matched the expected answers. Ctrl-C closed
+the listener, removed the credentials and emptied the reservation ledger.
+No swap growth was observed. This is a local interactive diagnostic.
+Managed product serving and the full MCB smoke are separate checkpoints.
