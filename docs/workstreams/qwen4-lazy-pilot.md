@@ -88,3 +88,22 @@ The next discriminating test is allocation accounting on the actual HTTP
 worker, using staged reservations for the file-only profile and continuous
 host/swap observation through release. Use the resulting effective runtime
 identity for a distinct MCB smoke profile.
+
+## Supervised HTTP and MCB canary — 2026-12-07
+
+An opt-in loopback worker with native grant hooks now exercises the
+file-only profile at context 4,096, batch 32, microbatch 8, one sequence,
+1 GiB expert cache and two I/O workers. The supervisor uses the ordinary
+ResourceManager for transient grants, samples the host during the request
+and releases the ledger after the worker exits. The normal serving
+admission and resident envelope are unchanged.
+
+Physical M6 32 GiB evidence used the already-local verified GGUF bundle
+and the Metal build from `f34b172`. The fixed HTTP request returned the
+expected JSON with HTTP 200 in 5.74 seconds. A separate MCB external
+endpoint canary completed repository case `so2-flat-09`
+(`ee47a76b-a367-4ebe-8e31-44a0feb35657`) in 17.38 seconds with exact
+match and schema validity both 1.0, zero observed swap growth, clean
+worker exit, occupied port released and empty reservation ledger.
+The controlled one-case profile is distinct from the MCB smoke tier.
+Managed product activation and the full structured-output smoke remain open.
