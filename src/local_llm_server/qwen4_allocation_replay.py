@@ -431,7 +431,7 @@ def execute(binary: Path, path: Path, *, observer, manager, reserve: int,
                 command = command_builder(binary, path, scratch, env)
             with subprocess.Popen(command, cwd=scratch, env=env,
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                    bufsize=0) as child:
+                    bufsize=0, start_new_session=True) as child:
                 channel = Channel(child, observe)
                 try:
                     protocol(channel, manager, report=report, observe=observe, permit=permit,
