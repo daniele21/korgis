@@ -100,7 +100,7 @@ def run_load_protocol(channel, manager, *, report: dict, observe, permit, settle
     metadata_committed = False
     while True:
         if stage == "serving":
-            event = channel.receive(finished=http_trial.done)
+            event = channel.receive(finished=http_trial.done, timeout=http_trial.completion_timeout)
             if event is None:
                 report["http"] = http_trial.result()
                 channel.child.terminate()

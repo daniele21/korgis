@@ -63,6 +63,8 @@ def validate_response(payload: dict) -> dict:
 
 
 class HTTPTrial:
+    completion_timeout = 30
+
     def __init__(self) -> None:
         self.port = None
         self.key = secrets.token_urlsafe(32)
@@ -115,7 +117,8 @@ class HTTPTrial:
             else:
                 raise ValueError("guarded_http_health_timeout")
             self.future.set_result(self.exercise())
-        except (OSError, ValueError, http.client.HTTPException) as exc:
+        except Exception as exc:
+            # A client failure must notify the supervision loop immediately.
             reason = str(exc) if isinstance(exc, ValueError) else ""
             self.future.set_exception(ValueError(
                 reason if re.fullmatch(r"guarded_http_[a-z0-9_]+", reason)

@@ -237,8 +237,8 @@ class Channel:
         self.child.stdin.write((command+"\n").encode())
         self.child.stdin.flush()
 
-    def receive(self, *, finished=None) -> dict | None:
-        deadline = time.monotonic() + 30
+    def receive(self, *, finished=None, timeout: float = 30) -> dict | None:
+        deadline = time.monotonic() + timeout
         with selectors.DefaultSelector() as selector:
             selector.register(self.child.stdout, selectors.EVENT_READ)
             while b"\n" not in self.buffer:
