@@ -72,6 +72,8 @@ def main() -> None:
     )
     p_serve.add_argument("--host", default=None)
     p_serve.add_argument("--port", type=int, default=None)
+    p_serve.add_argument("--listen-fd", type=int, default=None, help="Parent-owned listening socket fd (managed session only).")
+    p_serve.add_argument("--session-fd", type=int, default=None, help="Parent-owned secret pipe fd (managed session only).")
     p_serve.add_argument("--ctx-size", type=int, default=None, dest="ctx_size")
     p_serve.add_argument(
         "--max-kv-size", type=int, default=None, dest="max_kv_size",
@@ -133,6 +135,14 @@ def main() -> None:
         default=[],
         help="Allowed browser origin; repeat for multiple origins. CORS is disabled by default.",
     )
+    qwen4 = p_serve.add_argument_group("Experimental supervised Qwen4 loopback session")
+    qwen4.add_argument("--qwen4-supervised-candidate", type=Path, help="Verified native candidate directory.")
+    qwen4.add_argument(
+        "--qwen4-build", nargs=2, metavar=("COMMIT", "TREE"),
+        help="Expected source commit and tree of the candidate build.",
+    )
+    qwen4.add_argument("--qwen4-listen-seconds", type=int, help="Bounded session duration, 600 by default.")
+    qwen4.add_argument("--qwen4-curl-config", type=Path, help="File for the temporary curl credentials.")
 
     sub.add_parser("models", help="List available models from the registry.")
 
@@ -141,7 +151,7 @@ def main() -> None:
 
     p_verify = sub.add_parser(
         "verify-artifact",
-        help="Explicitly SHA-256 verify one resolved local single-file model artifact.",
+        help="Explicitly SHA-256 verify a local file or complete numbered GGUF bundle.",
     )
     p_verify.add_argument("model", help="Registry key to verify.")
     p_verify.add_argument(
@@ -239,6 +249,25 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.command == "serve":
+        if args.qwen4_supervised_candidate is not None:
+            allowed = {
+                "command", "model", "model_path", "backend", "host", "port", "no_download",
+                "qwen4_supervised_candidate", "qwen4_build", "qwen4_listen_seconds", "qwen4_curl_config",
+            }
+            unsupported = [
+                key for key, value in vars(args).items()
+                if key not in allowed and value != p_serve.get_default(key)
+            ]
+            if unsupported:
+                options = ", ".join("--" + key.replace("_", "-") for key in unsupported)
+                p_serve.error(f"unsupported with --qwen4-supervised-candidate: {options}")
+            if args.qwen4_build is None:
+                p_serve.error("--qwen4-supervised-candidate requires --qwen4-build COMMIT TREE")
+            sys.exit(_cmd_qwen4_serve(args))
+        if any(value is not None for value in (
+            args.qwen4_build, args.qwen4_listen_seconds, args.qwen4_curl_config,
+        )):
+            p_serve.error("the Qwen4 session options require --qwen4-supervised-candidate")
         _cmd_serve(args)
     elif args.command == "models":
         _cmd_models()
@@ -252,10 +281,70 @@ def main() -> None:
         _cmd_evidence_review(args)
 
 
+def _cmd_qwen4_serve(args: argparse.Namespace) -> int:
+    from .model_sources import resolve_registry_model
+    from .qwen4_http_probe import HTTPSession, QWEN4_REGISTRY_KEY, run_http_probe, verify_session_bundle
+    from .registry import load_registry
+
+    try:
+        if args.model != QWEN4_REGISTRY_KEY:
+            raise ValueError(f"supervised Qwen4 requires --model {QWEN4_REGISTRY_KEY}")
+        if args.host not in (None, "127.0.0.1") or args.backend not in (None, "llama_server"):
+            raise ValueError("supervised Qwen4 requires the llama_server backend on 127.0.0.1")
+        registry = load_registry()
+        entry = registry["models"].get(args.model)
+        if entry is None:
+            raise ValueError(f"register {QWEN4_REGISTRY_KEY} in the Korgis model registry first")
+        resolved = resolve_registry_model(
+            args.model, entry, registry["models_dir"], backend="llama_server", explicit_path=args.model_path,
+        )
+        if not resolved.downloaded or resolved.local_path is None:
+            raise ValueError("verified_qwen4_bundle_required")
+        curl_config = args.qwen4_curl_config or (
+            Path.home() / ".local/share/local-llm-server/qwen4-loopback.curl"
+        )
+        curl_config = curl_config.expanduser().absolute()
+        if curl_config.exists() or curl_config.is_symlink():
+            raise ValueError("guarded_http_curl_config_exists")
+        trial = HTTPSession(
+            port=args.port if args.port is not None else 1236,
+            duration=args.qwen4_listen_seconds if args.qwen4_listen_seconds is not None else 600,
+            curl_config=curl_config,
+            model_alias=args.model,
+        )
+        verify_session_bundle(resolved.local_path)
+        curl_config.parent.mkdir(parents=True, exist_ok=True)
+        source, tree = args.qwen4_build
+        evidence = run_http_probe(
+            args.qwen4_supervised_candidate.expanduser(), resolved.local_path,
+            source=source, tree=tree, trial=trial, wait_seconds=40,
+        )
+    except (OSError, ValueError) as exc:
+        reason = str(exc) if isinstance(exc, ValueError) else "local_worker_unavailable"
+        print(f"Qwen4 session could not start ({reason}).", file=sys.stderr)
+        return 2
+    if evidence["status"] != "observed":
+        preflight = evidence.get("shadow_preflight", {})
+        reason = preflight.get("reason") if evidence["observation"] is None else evidence["reason"]
+        print(f"Qwen4 session stopped ({reason or evidence['reason']}).", file=sys.stderr)
+    print(json.dumps(evidence, sort_keys=True))
+    return 0 if evidence["status"] == "observed" else 2
+
+
 def _cmd_serve(args: argparse.Namespace) -> None:
     from .config import build_config
     from .policy_server import browser_base_url, run_server
     from .product_runtime import bootstrap_product_runtimes
+    from .embedded_session import read_session_secret
+
+    paired = (args.listen_fd is None) == (args.session_fd is None)
+    if not paired:
+        raise ValueError("managed listener and session secret must be supplied together")
+    if args.listen_fd is not None and args.cors_origin:
+        raise ValueError("embedded sessions do not accept CORS origins")
+    session_secret = (
+        read_session_secret(args.session_fd) if args.session_fd is not None else None
+    )
 
     explicit: dict = {}
     for key in (
@@ -288,6 +377,8 @@ def _cmd_serve(args: argparse.Namespace) -> None:
         **explicit,
     )
     ui_url = browser_base_url(preview_cfg["host"], preview_cfg["port"])
+    if args.listen_fd is not None and preview_cfg["host"] != "127.0.0.1":
+        raise ValueError("managed sessions require 127.0.0.1 loopback")
     print(f"\n[*] Web UI configured at: {ui_url}", flush=True)
     print(
         "[*] Loading startup model; the HTTP server is not listening yet.",
@@ -313,6 +404,8 @@ def _cmd_serve(args: argparse.Namespace) -> None:
         cors_origins=args.cors_origin,
         resource_policy_settings=bootstrap.resource_policy,
         inference_cache_max_entries=args.inference_cache_max_entries,
+        listen_fd=args.listen_fd,
+        session_secret=session_secret,
     )
 
 

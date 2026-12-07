@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import platform
 import resource
+import shutil
 import subprocess
 import time
 from datetime import datetime, timezone
@@ -17,6 +18,7 @@ from .resources import (
     StandardLibraryResourceObserver,
 )
 from .resources_macos import MacOSResourceObserver, read_process_rss as read_macos_process_rss
+from .resources_macos_native import read_native_process_counters, unavailable_process_counters
 
 
 def _value_payload(value: ResourceValue) -> dict[str, object]:
@@ -25,6 +27,30 @@ def _value_payload(value: ResourceValue) -> dict[str, object]:
         "source": value.source.value,
         "unit": value.unit,
     }
+
+
+def model_storage_volume_available_bytes(models_dir: str | Path | None) -> dict[str, object]:
+    """Observe free bytes on the actual configured model-cache volume.
+
+    A missing or inaccessible cache directory is unavailable, not treated as
+    free space on a guessed ancestor mount. This reports the filesystem
+    currently hosting the directory; it cannot detect a missing intended mount.
+    Only the measured count is exposed:
+    never reveal paths or derive model download/installation fit from it.
+    """
+    result: dict[str, object] = {"value": None, "source": "unavailable"}
+    if not isinstance(models_dir, (str, Path)) or not str(models_dir):
+        return result
+    try:
+        path = Path(models_dir).expanduser()
+        if not path.is_dir():
+            return result
+        available = shutil.disk_usage(path).free
+    except (OSError, ValueError, TypeError):
+        return result
+    if isinstance(available, int) and not isinstance(available, bool) and available >= 0:
+        return {"value": available, "source": "measured"}
+    return result
 
 
 def _observer_for_platform() -> ResourceObserver:
@@ -150,9 +176,9 @@ def _runtime_process(runtime: Any) -> tuple[int | None, str]:
         return os.getpid(), "server_process"
     if isolation == "subprocess":
         managed = getattr(engine, "process", None)
-        process = getattr(managed, "process", None)
-        pid = getattr(process, "pid", None)
-        if isinstance(pid, int) and pid > 0:
+        backend_pid = getattr(managed, "backend_pid", None)
+        pid = backend_pid() if callable(backend_pid) else None
+        if type(pid) is int and pid > 0:
             return pid, "owned_backend_process"
     return None, "unavailable"
 
@@ -177,6 +203,14 @@ def resource_observation_payload(
             if pid is not None
             else ResourceValue.unavailable("seconds")
         )
+        counters = read_native_process_counters(pid) if pid is not None else unavailable_process_counters()
+        # The backend may exit during observation. Do not retain counters from
+        # a process no longer attributable to this runtime.
+        if scope == "owned_backend_process" and _runtime_process(runtime) != (pid, scope):
+            scope = "unavailable"
+            rss = ResourceValue.unavailable("bytes")
+            cpu = ResourceValue.unavailable("seconds")
+            counters = unavailable_process_counters()
         runtimes.append(
             {
                 "runtime_key": runtime.key,
@@ -190,6 +224,7 @@ def resource_observation_payload(
                 "scope": scope,
                 "process_rss_bytes": _value_payload(rss),
                 "process_cpu_seconds": _value_payload(cpu),
+                **{name: _value_payload(value) for name, value in counters.items()},
             }
         )
 
@@ -204,6 +239,7 @@ def resource_observation_payload(
             "server_process_rss_bytes": _value_payload(system.process_rss_bytes),
             "accelerator_memory_bytes": _value_payload(system.accelerator_memory_bytes),
             "thermal_pressure": _value_payload(system.thermal_pressure),
+            "swap_used_bytes": _value_payload(system.swap_used_bytes),
         },
         "runtimes": runtimes,
     }

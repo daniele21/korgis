@@ -1,0 +1,104 @@
+name: Qwen4 native co-resident allocation rehearsal
+on:
+  pull_request:
+    paths:
+      - scripts/native/qwen4_candidate_fit.cpp
+      - scripts/native/qwen4_allocation_replay.h
+      - .github/workflows/qwen4-allocation-replay.yml
+      - scripts/apply_qwen4_cache_pread_candidate.sh
+      - scripts/native/qwen4_*.patch
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: qwen4-allocation-replay-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ggml-org/llama.cpp
+          ref: 1579b02545274244eb159d204218d8dfab37baf0
+          path: upstream
+          persist-credentials: false
+      - name: Build exact patched graph allocation rehearsal only
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/apply_qwen4_cache_pread_candidate.sh "$PWD/upstream"
+          cp scripts/native/qwen4_candidate_fit.cpp upstream/src/korgis-qwen4-candidate-fit.cpp
+          cp scripts/native/qwen4_allocation_replay.h upstream/src/
+          cat >> upstream/src/CMakeLists.txt <<'CMAKE'
+
+          add_executable(korgis-qwen4-allocation-replay korgis-qwen4-candidate-fit.cpp)
+          target_link_libraries(korgis-qwen4-allocation-replay PRIVATE llama-common llama)
+          target_compile_definitions(korgis-qwen4-allocation-replay PRIVATE KORGIS_QWEN_ALLOCATION_REPLAY=1)
+          target_compile_features(korgis-qwen4-allocation-replay PRIVATE cxx_std_17)
+          CMAKE
+          flags=(-DGGML_NATIVE=OFF -DGGML_METAL=OFF)
+          if [[ "$(uname -s)" == Darwin ]]; then
+            test "$(uname -m)" = arm64
+            flags=(-DGGML_NATIVE=OFF -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON)
+          fi
+          cmake -S upstream -B "$RUNNER_TEMP/qwen4-replay-build" -DCMAKE_BUILD_TYPE=Release \
+            -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_IS_DEV=OFF \
+            -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DBUILD_SHARED_LIBS=OFF "${flags[@]}"
+          cmake --build "$RUNNER_TEMP/qwen4-replay-build" --target korgis-qwen4-allocation-replay --parallel 3
+      - name: Verify fixed grant and refusal protocol on CPU fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, subprocess
+          from pathlib import Path
+          binary = Path(os.environ["RUNNER_TEMP"]) / "qwen4-replay-build/bin/korgis-qwen4-allocation-replay"
+          grants = "begin\n" + "".join(f"admit {i}\n" for i in range(1,5)) + "release\n"
+          def fixture(commands, check=False):
+              try:
+                  return subprocess.run([str(binary),"--fixture"], input=commands, text=True, capture_output=True, timeout=30, check=check)
+              except subprocess.TimeoutExpired as exc:
+                  # Fixed synthetic fixture only; retain bounded protocol progress for diagnosis.
+                  print("CPU fixture timeout stdout:", (exc.stdout or b"")[-4096:])
+                  print("CPU fixture timeout stderr:", (exc.stderr or b"")[-1024:])
+                  raise
+          ok = fixture(grants, check=True)
+          events = [json.loads(line) for line in ok.stdout.splitlines()]
+          assert events[0]["event"] == "plan" and events[0]["fixture"] is True
+          assert events[0]["total_bytes"] == 24*1024**2
+          assert [e["event"] for e in events] == ["plan"]+["request","allocated"]*4+["held","released"]
+          assert events[-2]["held_bytes"] >= events[0]["total_bytes"] and events[-1]["held_bytes"] == 0
+          refused = fixture("begin\nadmit 1\nstop\n")
+          assert refused.returncode != 0
+          assert [json.loads(line)["event"] for line in refused.stdout.splitlines()] == ["plan","request","allocated","request"]
+          print("replay handshake and refusal PASS")
+          PY
+      - name: Package exact rehearsal executable
+        if: matrix.os == 'macos-15'
+        shell: bash
+        run: |
+          set -euo pipefail
+          dest="$RUNNER_TEMP/qwen4-replay-candidate"
+          mkdir "$dest"
+          cp "$RUNNER_TEMP/qwen4-replay-build/bin/korgis-qwen4-allocation-replay" "$dest/"
+          sha="$(shasum -a 256 "$dest/korgis-qwen4-allocation-replay" | awk '{print $1}')"
+          jq -n --arg source "$(git rev-parse HEAD)" --arg tree "$(git rev-parse HEAD^{tree})" \
+            --arg sha "$sha" '{schema:"korgis-qwen4-allocation-replay-artifact-v1",korgis_checkout_commit:$source,korgis_checkout_tree:$tree,upstream_commit:"1579b02545274244eb159d204218d8dfab37baf0",binary_sha256:$sha,model_loaded:false,inference_exercised:false,load_authorized:false}' > "$dest/identity.json"
+          cat "$dest/identity.json"
+      - name: Retain experimental rehearsal
+        if: matrix.os == 'macos-15'
+        uses: actions/upload-artifact@v4
+        with:
+          name: qwen4-allocation-replay-${{ github.run_id }}
+          path: ${{ runner.temp }}/qwen4-replay-candidate/
+          retention-days: 7
+          if-no-files-found: error

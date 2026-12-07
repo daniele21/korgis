@@ -12,6 +12,8 @@ from typing import Any, Mapping
 
 from fastapi import APIRouter, FastAPI, Request
 
+from .artifact_verification import verified_receipt_for_config
+from .gguf_artifacts import is_numbered_gguf
 from .runtime_evidence import attached_runtime_identity
 from .runtime_identity import (
     BackendIdentity,
@@ -19,7 +21,7 @@ from .runtime_identity import (
     resolved_config_digest,
     resolved_config_payload,
 )
-from .runtime_identity_capture import resolve_backend_identity
+from .runtime_identity_capture import resolve_backend_identity, resolve_verified_artifact_identity
 
 LOCAL_LLM_IDENTITY_PROTOCOL_VERSION = "local-llm-identity-v1"
 
@@ -64,7 +66,18 @@ def _runtime_identity_payload(runtime: Any) -> dict[str, object]:
         )
 
     snapshot = attached_runtime_identity(runtime)
-    sha256 = _valid_sha256_text(cfg.get("artifact_sha256"))
+    artifact = resolve_verified_artifact_identity(runtime)
+    sha256 = artifact.sha256 if artifact is not None else None
+    size_bytes = artifact.size_bytes if artifact is not None else None
+    split = is_numbered_gguf(str(cfg.get("model_path") or ""))
+    receipt = verified_receipt_for_config(cfg) if split and sha256 is not None else None
+    if sha256 is None:
+        snapshot = None
+    elif split and (receipt is None or receipt.sha256 != sha256):
+        sha256, size_bytes, snapshot = None, None, None
+    elif snapshot is not None and snapshot.payload.get("artifact_key") != artifact.stable_key():
+        # A re-verified replacement cannot inherit the old resident identity.
+        sha256, size_bytes, snapshot, receipt = None, None, None, None
     revision = _optional_text(cfg.get("artifact_revision"))
     quantization = _optional_text(cfg.get("quantization"))
     total_memory_bytes = _positive_int_or_none(cfg.get("hardware_total_memory_bytes"))
@@ -86,6 +99,9 @@ def _runtime_identity_payload(runtime: Any) -> dict[str, object]:
             "artifact_key": artifact_key,
             "quantization": quantization,
             "verification": "verified" if sha256 is not None else "available_unverified",
+            **({"artifact_size_bytes": size_bytes} if size_bytes is not None else {}),
+            **({"artifact_digest_kind": "gguf-numbered-shards-v1",
+                "shard_count": len(receipt.shards)} if receipt is not None and sha256 is not None else {}),
         },
         "runtime": {
             "name": resolved_backend.name,
@@ -113,16 +129,6 @@ def _optional_text(value: object) -> str | None:
         return None
     text = str(value).strip()
     return text or None
-
-
-def _valid_sha256_text(value: object) -> str | None:
-    text = _optional_text(value)
-    if text is None:
-        return None
-    lowered = text.lower()
-    if len(lowered) != 64 or any(ch not in "0123456789abcdef" for ch in lowered):
-        return None
-    return lowered
 
 
 def _positive_int_or_none(value: object) -> int | None:

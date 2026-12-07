@@ -5,6 +5,8 @@ import json
 import logging
 from dataclasses import dataclass
 from pathlib import Path
+
+from .gguf_artifacts import gguf_shard_paths, is_numbered_gguf
 from typing import Any, Literal
 
 
@@ -283,6 +285,12 @@ def _is_complete_local(
             path,
             expected_quantization_bits=expected_quantization_bits,
         )
+    if is_numbered_gguf(path):
+        try:
+            gguf_shard_paths(path)
+            return True
+        except (OSError, ValueError):
+            return False
     return path.is_file()
 
 
@@ -361,7 +369,8 @@ def resolve_registry_model(
     if explicit_path is not None:
         reference = str(explicit_path)
         if _looks_like_local_path(reference):
-            path = Path(reference).expanduser().resolve()
+            path = Path(reference).expanduser()
+            path = path.absolute() if is_numbered_gguf(path) else path.resolve()
             return ResolvedModel(
                 str(path), path, "explicit",
                 _is_complete_local(
@@ -386,7 +395,8 @@ def resolve_registry_model(
 
     configured_path = entry.get("path")
     if configured_path:
-        path = Path(str(configured_path)).expanduser().resolve()
+        path = Path(str(configured_path)).expanduser()
+        path = path.absolute() if is_numbered_gguf(path) else path.resolve()
         return ResolvedModel(
             str(path), path, "explicit",
             _is_complete_local(
