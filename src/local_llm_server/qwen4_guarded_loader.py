@@ -69,7 +69,7 @@ def _checkpoint(event: dict, stage: str, allowance: int) -> None:
     _footprint(event, allowance)
 
 
-def run_load_protocol(channel, manager, *, report: dict, observe, permit, settle=None) -> None:
+def run_load_protocol(channel, manager, *, report: dict, observe, permit, settle=None, http_trial=None) -> None:
     """Grant real native buffer requests. No mock replay sizes or resident discount."""
     if settle is None:
         raise ValueError("guarded_loader_requires_stabilization")
@@ -99,7 +99,14 @@ def run_load_protocol(channel, manager, *, report: dict, observe, permit, settle
     # Account the metadata allowance before granting the first real buffer.
     metadata_committed = False
     while True:
-        event = channel.receive()
+        if stage == "serving":
+            event = channel.receive(finished=http_trial.done)
+            if event is None:
+                report["http"] = http_trial.result()
+                channel.child.terminate()
+                return
+        else:
+            event = channel.receive()
         kind = event.get("event")
         if kind == "native_refusal":
             if event.get("reason") == "allocation_cap" and type(event.get("bytes")) is int:
@@ -157,7 +164,11 @@ def run_load_protocol(channel, manager, *, report: dict, observe, permit, settle
         stabilize(stage)
         since_settle = 0
         channel.send("continue "+stage)
-        stage = "context_ready" if stage == "model_loaded" else "released"
+        if stage == "context_ready" and http_trial is not None:
+            http_trial.start()
+            stage = "serving"
+        else:
+            stage = "context_ready" if stage == "model_loaded" else "released"
 
 
 def probe(root: Path, *, source: str, tree: str, digest: str) -> dict:

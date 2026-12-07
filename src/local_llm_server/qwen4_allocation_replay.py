@@ -237,12 +237,17 @@ class Channel:
         self.child.stdin.write((command+"\n").encode())
         self.child.stdin.flush()
 
-    def receive(self) -> dict:
+    def receive(self, *, finished=None) -> dict | None:
         deadline = time.monotonic() + 30
         with selectors.DefaultSelector() as selector:
             selector.register(self.child.stdout, selectors.EVENT_READ)
             while b"\n" not in self.buffer:
                 self.observe()
+                if finished is not None and finished():
+                    # Check the pipe first so a pending native request is
+                    # never discarded merely because the HTTP call finished.
+                    if not self.buffer and not selector.select(0):
+                        return None
                 if time.monotonic() >= deadline:
                     raise ValueError("replay_stage_timeout")
                 if not selector.select(0.1):
@@ -365,14 +370,15 @@ def optional_vm_breakdown() -> dict | None:
 
 
 def execute(binary: Path, path: Path, *, observer, manager, reserve: int,
-            warning_trial: bool = False, protocol=run_protocol) -> dict:
+            warning_trial: bool = False, protocol=run_protocol,
+            command_builder=None, stabilize_normal=False) -> dict:
     baseline = sample_host(observer)
     previous = baseline
     report = {"status": "blocked", "reason": "not_checked", "baseline": baseline,
               "after": None, "minimum_available_bytes": baseline["available_memory_bytes"],
               "maximum_swap_bytes": baseline["swap_used_bytes"], "sampled_peak_bytes": None,
               "admission_refusal": None, "plan": None, "stages": [], "held": None,
-              "released": None, "ledger_empty": False,
+              "released": None, "ledger_empty": False, "native_exit_code": None,
               "first_guard_failure": None, "vm_before": optional_vm_breakdown(),
               "vm_at_stop": None, "vm_after": None}
     child = None
@@ -415,13 +421,16 @@ def execute(binary: Path, path: Path, *, observer, manager, reserve: int,
         with tempfile.TemporaryDirectory(prefix="korgis-qwen4-replay-") as scratch:
             env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": scratch,
                    "TMPDIR": scratch, "LC_ALL": "C"}
-            with subprocess.Popen([str(binary), str(path)], cwd=scratch, env=env,
+            command = [str(binary), str(path)]
+            if command_builder is not None:
+                command = command_builder(binary, path, scratch, env)
+            with subprocess.Popen(command, cwd=scratch, env=env,
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                     bufsize=0) as child:
                 channel = Channel(child, observe)
                 try:
                     protocol(channel, manager, report=report, observe=observe, permit=permit,
-                                 settle=settle_warning_stage if warning_trial else None)
+                                 settle=settle_warning_stage if warning_trial or stabilize_normal else None)
                     if child.wait(timeout=5) != 0:
                         raise ValueError("replay_child_failed")
                     report["status"] = "observed"
@@ -438,6 +447,7 @@ def execute(binary: Path, path: Path, *, observer, manager, reserve: int,
                             except subprocess.TimeoutExpired:
                                 child.kill()
                                 child.wait(timeout=5)
+                    report["native_exit_code"] = child.poll()
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         reason = str(exc)
         report["reason"] = reason if re.fullmatch(r"[a-z0-9_]+", reason) else "replay_unavailable"

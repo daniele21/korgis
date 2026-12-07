@@ -1,5 +1,6 @@
-// Diagnostic-only hooks. Included only in the separately built guarded loader.
+// Diagnostic-only hooks for the isolated loader and supervised HTTP worker.
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
@@ -14,7 +15,8 @@ namespace korgis::load_guard {
 constexpr uint64_t mib = 1024*1024;
 constexpr uint64_t single_cap = 2048*mib;
 constexpr uint64_t total_cap = 5ull*1024*mib;
-inline bool active = false;
+// Publish the owner before any server thread can observe an active guard.
+inline std::atomic<bool> active{false};
 inline uint64_t sequence = 0, requested = 0;
 inline std::thread::id owner;
 inline void require(bool ok, const char * reason) {

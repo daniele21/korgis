@@ -87,6 +87,8 @@ def candidate_identity(directory: Path, expected_source: str, *, expected_tree: 
         result["device_smoke_sha256"] = smoke_digest
     if fit_digest is not None:
         result["candidate_fit_sha256"] = fit_digest
+    if data.get("guarded_http") is True:
+        result["guarded_http"] = True
     return result
 
 

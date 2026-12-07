@@ -90,6 +90,9 @@ def instrument_http(root: Path) -> None:
             '#include "../../src/llama-model.h"\n' + server.read_text())
     text = replace_once(text, "    if (!ctx_server.load_model(params)) {", """    const bool guarded = std::getenv("KORGIS_QWEN_GUARDED_HTTP") != nullptr;
     if (guarded) {
+        korgis::load_guard::require(params.n_parallel == 1 &&
+            params.moe_cache_size == 1024*korgis::load_guard::mib && params.moe_cache_cpu_share == 0.0f,
+            "unexpected guarded HTTP profile");
         korgis::load_guard::start();
     }
     if (!ctx_server.load_model(params)) {""")
@@ -98,7 +101,8 @@ def instrument_http(root: Path) -> None:
         const auto * model = ctx ? llama_get_model(ctx) : nullptr;
         korgis::load_guard::require(model && model->arch == LLM_ARCH_QWEN4EXP &&
             model->has_file_only_experts() && llama_model_n_devices(model) == 1 &&
-            llama_n_ctx(ctx) == 4096 && llama_n_batch(ctx) == 32 && llama_n_ubatch(ctx) == 8,
+            llama_n_ctx(ctx) == 4096 && llama_n_batch(ctx) == 32 && llama_n_ubatch(ctx) == 8 &&
+            llama_n_seq_max(ctx) == 1,
             "unexpected guarded HTTP geometry");
         uint64_t weights = 0, context = 0, compute = 0;
         for (const auto & [_, row] : ctx->memory_breakdown()) {

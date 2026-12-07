@@ -148,3 +148,20 @@ def test_guarded_loader_retains_cumulative_cap():
                                  settle=lambda observe:{"stable":True,"samples":[]})
     assert m.reserve.call_count == 2
     assert len(report["stages"]) == 2
+
+
+def test_http_request_keeps_late_allocations_under_admission():
+    channel, m, trial = Mock(), manager(), Mock()
+    channel.receive.side_effect = [
+        phase("model_loaded", 128*loader._MIB),
+        phase("context_ready", 128*loader._MIB, 32*loader._MIB, loader._MIB),
+        request(), complete(), None,
+    ]
+    trial.result.return_value = {"output_contract_passed": True}
+    report = {"stages": []}
+    loader.run_load_protocol(channel, m, report=report, observe=lambda: {}, permit=Mock(),
+                             settle=lambda observe: {"stable": True}, http_trial=trial)
+    trial.start.assert_called_once_with()
+    m.reserve.assert_called_once()
+    channel.child.terminate.assert_called_once_with()
+    assert report["http"]["output_contract_passed"]
