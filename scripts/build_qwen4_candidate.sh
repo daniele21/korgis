@@ -46,6 +46,7 @@ STAGE="$(mktemp -d "$(dirname "$DEST")/.qwen-candidate.XXXXXXXX")"
 
 python3 "$DIR/native/run_expert_reader_smoke.py"
 bash "$DIR/apply_qwen4_cache_pread_candidate.sh" "$SOURCE"
+python3 "$DIR/prepare_qwen4_guarded_loader.py" "$SOURCE" --http
 cp "$ROOT/tests/native/qwen4_file_only_smoke.cpp" "$SOURCE/src/korgis-file-only-smoke.cpp"
 cp "$DIR/native/qwen4_candidate_fit.cpp" "$SOURCE/src/korgis-qwen4-candidate-fit.cpp"
 cat >> "$SOURCE/src/CMakeLists.txt" <<'CMAKE'
@@ -60,7 +61,7 @@ target_compile_features(korgis-qwen4-candidate-fit PRIVATE cxx_std_17)
 CMAKE
 # Commit the exact patched tree in this disposable upstream checkout.
 # Never identify modified source with the official v1.1.1 source commit.
-git -C "$SOURCE" add src
+git -C "$SOURCE" add src ggml/src tools/server/server.cpp
 git -C "$SOURCE" diff --cached --check
 STAMP="$(git -C "$SOURCE" show -s --format=%cI "$PIN")"
 GIT_AUTHOR_DATE="$STAMP" GIT_COMMITTER_DATE="$STAMP" \

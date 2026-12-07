@@ -13,7 +13,7 @@ def replace_once(text: str, old: str, new: str) -> str:
     return text.replace(old, new)
 
 
-def apply(root: Path) -> None:
+def apply(root: Path, *, http: bool = False) -> None:
     if subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip() != PIN:
         raise ValueError("unexpected upstream")
     src = Path(__file__).parent / "native"
@@ -76,11 +76,45 @@ def apply(root: Path) -> None:
     backend.write_text(text)
     model.write_text(text_model)
     shutil.copyfile(src / "qwen4_guarded_loader.h", root / "ggml/src/korgis-guarded-loader.h")
-    shutil.copyfile(src / "qwen4_guarded_loader.cpp", root / "src/korgis-qwen4-guarded-loader.cpp")
+    if http:
+        instrument_http(root)
+    else:
+        shutil.copyfile(src / "qwen4_guarded_loader.cpp", root / "src/korgis-qwen4-guarded-loader.cpp")
     subprocess.run(["git", "-C", str(root), "diff", "--check"], check=True)
 
 
+def instrument_http(root: Path) -> None:
+    server = root / "tools/server/server.cpp"
+    text = ('#include "../../ggml/src/korgis-guarded-loader.h"\n'
+            '#include "../../src/llama-context.h"\n'
+            '#include "../../src/llama-model.h"\n' + server.read_text())
+    text = replace_once(text, "    if (!ctx_server.load_model(params)) {", """    const bool guarded = std::getenv("KORGIS_QWEN_GUARDED_HTTP") != nullptr;
+    if (guarded) {
+        korgis::load_guard::start();
+    }
+    if (!ctx_server.load_model(params)) {""")
+    text = replace_once(text, "    routes.update_meta(ctx_server);\n    ctx_http.is_ready.store(true);", """    if (guarded) {
+        const auto * ctx = ctx_server.get_llama_context();
+        const auto * model = ctx ? llama_get_model(ctx) : nullptr;
+        korgis::load_guard::require(model && model->arch == LLM_ARCH_QWEN4EXP &&
+            model->has_file_only_experts() && llama_model_n_devices(model) == 1 &&
+            llama_n_ctx(ctx) == 4096 && llama_n_batch(ctx) == 32 && llama_n_ubatch(ctx) == 8,
+            "unexpected guarded HTTP geometry");
+        uint64_t weights = 0, context = 0, compute = 0;
+        for (const auto & [_, row] : ctx->memory_breakdown()) {
+            weights += row.model;
+            context += row.context;
+            compute += row.compute;
+        }
+        korgis::load_guard::checkpoint("model_loaded", weights, 0, 0);
+        korgis::load_guard::checkpoint("context_ready", weights, context, compute);
+    }
+    routes.update_meta(ctx_server);
+    ctx_http.is_ready.store(true);""")
+    server.write_text(text)
+
+
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
+    if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] != "--http"):
         raise SystemExit(2)
-    apply(Path(sys.argv[1]))
+    apply(Path(sys.argv[1]), http=len(sys.argv) == 3)
