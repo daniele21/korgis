@@ -68,3 +68,23 @@ New opt-in `KORGIS_QWEN_PLE_FILE_ONLY=1` requires expert file-only + PLE pread; 
 ## Physical checkpoint — 2026-12-05
 
 Host ramp [47533207082](https://github.com/daniele21/local-runner-infra/actions/runs/47533207082): 2 GiB real static bytes, normal derived pressure, zero swap growth. Native suite [47534591059](https://github.com/daniele21/local-runner-infra/actions/runs/47534591059): seven PASS on physical Metal, including static, PLE and selected expert byte roundtrips. Full-model preview REJECT at 36,258,328,864 B partial floor. Exact identities, observations and limits are in [native calibration](../qwen4-native-buffer-calibration.md#physical-checkpoint--2026-12-05). No serving discount. Next: model-shaped simultaneous component allocations under ordinary incremental admission; then actual managed load if qualified. Q4-3/Q4-4/Q4-5c/Q4-5d blocked; #286 still blocks FULL.
+
+## HTTP candidate checkpoint — 2026-12-07
+
+The isolated server build now includes the zero-output graph correction
+validated in Experiments. File-only causal microbatches preserve all final
+layer state updates and skip the unused output head. The Korgis serving
+candidate has its own patched source and binary identity.
+
+On the M6 32 GiB Mac, the Metal build passed its synthetic checks. Both GGUF
+shards matched the pinned manifest using a run-owned receipt. The empty
+loopback router returned HTTP 200 on health and model listing, then released
+its listener. That transport check loaded no model. The same candidate's
+file-only no-allocation probe at context 4,096 and cache 1 GiB described the
+compact graph. Canonical serving admission still refused its 33.77 GiB
+partial floor. No Qwen4 HTTP completion or MCB result exists from this check.
+
+The next discriminating test is allocation accounting on the actual HTTP
+worker, using staged reservations for the file-only profile and continuous
+host/swap observation through release. Use the resulting effective runtime
+identity for a distinct MCB smoke profile.
