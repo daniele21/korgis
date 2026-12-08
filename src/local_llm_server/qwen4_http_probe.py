@@ -21,7 +21,7 @@ import time
 
 from .artifact_identity import ArtifactVerificationReceipt
 from .artifact_verification import ArtifactVerificationStore
-from .qwen4_allocation_replay import execute, preflight_window
+from .qwen4_allocation_replay import ACTIVE_HTTP_ELEVATED_FRACTION, execute, preflight_window
 from .qwen4_candidate_preflight import _MODEL_ID, candidate_identity
 from .qwen4_guarded_loader import run_load_protocol
 from .qwen4_native_qualification import _MANIFEST
@@ -239,6 +239,8 @@ def probe(root: Path, model_path: Path, *, source: str, tree: str,
         "profile": {"context_tokens": 4096, "batch_tokens": 32, "ubatch_tokens": 8,
                     "parallel": 1, "cache_mib": 1024, "io_workers": 2, "thinking": False},
     }
+    if isinstance(trial, HTTPSession):
+        report["profile"]["active_derived_pressure_fraction"] = ACTIVE_HTTP_ELEVATED_FRACTION
     try:
         if trial.cancelled_before_ready():
             raise ValueError("guarded_http_session_cancelled")
@@ -265,6 +267,7 @@ def probe(root: Path, model_path: Path, *, source: str, tree: str,
             protocol=functools.partial(run_load_protocol, http_trial=trial),
             command_builder=trial.command, stabilize_normal=True,
             total_timeout=trial.total_timeout, cancelled=trial.cancelled_before_ready,
+            http_ready=trial.ready.is_set if isinstance(trial, HTTPSession) else None,
         )
         report["inference_exercised"] = trial.records_completion and observed.get("http") is not None
         if not receipt.matches_file():

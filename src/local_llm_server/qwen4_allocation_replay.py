@@ -22,6 +22,8 @@ from .resources import ResourcePressure, ResourceValueSource, classify_memory_pr
 from .resources_macos import MacOSResourceObserver
 from .resources_macos_native import read_native_process_counters
 
+ACTIVE_HTTP_ELEVATED_FRACTION = 0.10
+
 _MIB = 1024**2
 _METADATA_ALLOWANCE = 768*_MIB
 _CHUNK = 256*_MIB
@@ -339,7 +341,8 @@ def sample_host(observer) -> dict:
 
 
 def record_guard_sample(report: dict, current: dict, baseline: dict, reserve: int, *,
-                        warning_trial: bool = False, previous: dict | None = None) -> None:
+                        warning_trial: bool = False, previous: dict | None = None,
+                        active_http: bool = False) -> None:
     """Record the triggering sample *before* the guard raises; do not overwrite it."""
     for field, summary, reducer in (
             ("available_memory_bytes", "minimum_available_bytes", min),
@@ -351,7 +354,15 @@ def record_guard_sample(report: dict, current: dict, baseline: dict, reserve: in
         if warning_trial:
             require_warning_host(current, baseline, previous or baseline, reserve)
         else:
-            require_host(current, baseline, reserve)
+            guard_sample = current
+            if active_http and current["derived_pressure"] == "elevated":
+                total = current["total_memory_bytes"]
+                available = current["available_memory_bytes"]
+                if (type(total) is int and type(available) is int and
+                        0 <= available <= total and
+                        available > total * ACTIVE_HTTP_ELEVATED_FRACTION):
+                    guard_sample = current | {"derived_pressure": "normal"}
+            require_host(guard_sample, baseline, reserve)
             if current["native_pressure_level"] in (2, 4):
                 raise ValueError("native_kernel_pressure_elevated")
             if current["native_pressure_level"] != 1 or current["native_pressure_source"] != "measured":
@@ -372,7 +383,7 @@ def optional_vm_breakdown() -> dict | None:
 def execute(binary: Path, path: Path, *, observer, manager, reserve: int,
             warning_trial: bool = False, protocol=run_protocol,
             command_builder=None, stabilize_normal=False, total_timeout: float = 180,
-            cancelled=None) -> dict:
+            cancelled=None, http_ready=None) -> dict:
     baseline = sample_host(observer)
     previous = baseline
     report = {"status": "blocked", "reason": "not_checked", "baseline": baseline,
@@ -396,7 +407,10 @@ def execute(binary: Path, path: Path, *, observer, manager, reserve: int,
             raise ValueError("replay_cancelled_before_ready")
         current = sample_host(observer)
         try:
-            record_guard_sample(report, current, baseline, reserve, warning_trial=warning_trial, previous=previous)
+            record_guard_sample(
+                report, current, baseline, reserve, warning_trial=warning_trial, previous=previous,
+                active_http=http_ready is not None and http_ready(),
+            )
             previous = current
         except ValueError:
             if report["vm_at_stop"] is None:

@@ -280,3 +280,31 @@ def test_preflight_refuses_persistent_paging_after_maximum_window():
     assert len(window["samples"]) == replay._SETTLE_SAMPLES
     assert not replay.warning_preflight(window,replay._WARNING_FLOOR)["eligible"]
     manager.reserve.assert_not_called()
+
+@pytest.mark.parametrize(("changes", "reason"), [
+    ({}, None),
+    ({"available_memory_bytes": 4 * 1024**3 - 1}, "native_host_pressure_or_headroom"),
+    ({"available_memory_bytes": 4 * 1024**3, "total_memory_bytes": 40 * 1024**3}, "native_host_pressure_or_headroom"),
+    ({"native_pressure_level": 2}, "native_kernel_pressure_elevated"),
+    ({"native_pressure_level": 4}, "native_kernel_pressure_elevated"),
+    ({"native_pressure_level": None}, "native_kernel_pressure_unavailable"),
+    ({"available_memory_source": "unavailable"}, "native_host_pressure_or_headroom"),
+    ({"swap_used_bytes": 129 * 1024**2}, "native_swap_growth"),
+])
+def test_ready_http_uses_ten_percent_with_independent_hard_guards(changes, reason):
+    gib = 1024**3
+    baseline = {
+        "derived_pressure": "normal", "total_memory_bytes": 32 * gib,
+        "available_memory_bytes": 8 * gib, "available_memory_source": "measured",
+        "swap_used_bytes": 0, "swap_source": "measured",
+        "native_pressure_level": 1, "native_pressure_source": "measured",
+    }
+    sample = baseline | {"available_memory_bytes": 6 * gib, "derived_pressure": "elevated"} | changes
+    report = {"first_guard_failure": None}
+    if reason is None:
+        replay.record_guard_sample(report, sample, baseline, 4 * gib, active_http=True)
+        assert report["first_guard_failure"] is None
+    else:
+        with pytest.raises(ValueError, match=reason):
+            replay.record_guard_sample(report, sample, baseline, 4 * gib, active_http=True)
+        assert report["first_guard_failure"] == sample

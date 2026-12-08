@@ -149,3 +149,11 @@ the host up to 40 seconds to produce a quiet window before starting a worker.
 Each window uses the existing admission criteria. The live guard still runs
 throughout the session. Managed residency and the admin API remain separate
 from this experimental CLI mode.
+
+
+After the bounded interactive listener becomes ready, its derived-pressure
+cutoff is 10% available memory. Startup and admission use the standard
+policy. The session still refuses native pressure warnings, insufficient
+configured headroom (at least 4 GiB), excessive swap growth and footprint
+overruns. The report retains the standard derived pressure as telemetry
+and lists the active cutoff in the session profile.
