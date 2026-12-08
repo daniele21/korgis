@@ -51,7 +51,7 @@ class LlamaCppEngine:
         except ModuleNotFoundError as exc:
             raise SystemExit(
                 "Missing dependency: llama-cpp-python. "
-                "Install it with: pip install llama-cpp-python"
+                "Install the llama-cpp extra with: uv sync --frozen --extra llama-cpp"
             ) from exc
 
         kwargs: dict[str, Any] = {

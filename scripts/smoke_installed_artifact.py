@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
 """Smoke-test one built wheel in a fresh lock-backed environment.
 
-Hosted CI deliberately excludes llama-cpp-python because compiling the native
-backend is not required to establish Python packaging/CLI/product-surface
-integrity. All other runtime packages are installed at the exact versions
-exported from uv.lock.
+Runtime packages are installed at the exact versions exported from uv.lock.
 """
 from __future__ import annotations
 
@@ -38,31 +35,10 @@ def _run(*args: str | Path) -> None:
 
 
 def _locked_runtime_requirements(target: Path) -> None:
-    raw = target.with_suffix(".raw.txt")
     _run(
-        "uv",
-        "export",
-        "--frozen",
-        "--no-dev",
-        "--no-emit-project",
-        "--no-hashes",
-        "--format",
-        "requirements-txt",
-        "--output-file",
-        raw,
+        "uv", "export", "--frozen", "--no-dev", "--no-emit-project", "--no-hashes",
+        "--format", "requirements-txt", "--output-file", target,
     )
-    retained: list[str] = []
-    excluded = 0
-    for line in raw.read_text(encoding="utf-8").splitlines():
-        if line.strip().lower().startswith("llama-cpp-python=="):
-            excluded += 1
-            continue
-        retained.append(line)
-    if excluded != 1:
-        raise RuntimeError(
-            f"expected exactly one locked llama-cpp-python requirement, found {excluded}"
-        )
-    target.write_text("\n".join(retained) + "\n", encoding="utf-8")
 
 
 def _run_installed_surface_journey(python: Path, cwd: Path) -> None:

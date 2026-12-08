@@ -23,7 +23,7 @@ jobs:
       - run: python -m pip install "uv==${UV_VERSION}" "pip-audit==${PIP_AUDIT_VERSION}"
       - run: python scripts/verify_security_exceptions.py
       - run: |
-          uv export --frozen --no-dev --no-emit-project --format requirements-txt --output-file audited-requirements.txt
+          uv export --frozen --no-dev --extra llama-cpp --no-emit-project --format requirements-txt --output-file audited-requirements.txt
           python -m pip_audit --requirement audited-requirements.txt --no-deps --disable-pip --ignore-vuln PYSEC-2026-2447
 
   node-dependencies:

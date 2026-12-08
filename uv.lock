@@ -798,7 +798,7 @@ dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ec/e9/e7de2b0463ea3ffbf0ede6cb21b58c1258a8f6521aae45ca773a59fe7cf3/llama_cpp_python-0.3.36.tar.gz", hash = "sha256:832db0699007f1be95a7e41ef12e88926b02ba836461e36a36372db2760c1a2e" }
+sdist = { url = "https://files.pythonhosted.org/packages/ec/e9/e7de2b0463ea3ffbf0ede6cb21b58c1258a8f6521aae45ca773a59fe7cf3/llama_cpp_python-0.3.36.tar.gz", hash = "sha256:832db0699007f1be95a7e41ef12e88926b02ba836461e36a36372db2760c1a2e", size = 76589250, upload-time = "2026-10-01T05:48:01.345Z" }
 
 [[package]]
 name = "llguidance"
@@ -830,7 +830,6 @@ source = { editable = "." }
 dependencies = [
     { name = "anyio" },
     { name = "fastapi" },
-    { name = "llama-cpp-python" },
     { name = "python-multipart" },
     { name = "pyyaml" },
     { name = "starlette" },
@@ -852,6 +851,9 @@ dev = [
     { name = "setuptools" },
     { name = "wheel" },
 ]
+llama-cpp = [
+    { name = "llama-cpp-python" },
+]
 mlx = [
     { name = "huggingface-hub" },
     { name = "mlx-lm" },
@@ -870,7 +872,7 @@ requires-dist = [
     { name = "huggingface-hub", marker = "extra == 'dev'", specifier = ">=0.34.0,<2.0.0" },
     { name = "huggingface-hub", marker = "extra == 'mlx'", specifier = ">=0.34.0,<2.0.0" },
     { name = "huggingface-hub", marker = "extra == 'vision'", specifier = ">=0.34.0,<2.0.0" },
-    { name = "llama-cpp-python", specifier = ">=0.3.36,<0.4.0" },
+    { name = "llama-cpp-python", marker = "extra == 'llama-cpp'", specifier = ">=0.3.36,<0.4.0" },
     { name = "mlx-lm", marker = "extra == 'mlx'", specifier = ">=0.31.0" },
     { name = "mlx-vlm", marker = "extra == 'vision'", specifier = ">=0.6.4,<0.7.0" },
     { name = "numpy", marker = "extra == 'audio'", specifier = ">=1.24.0" },
@@ -884,7 +886,7 @@ requires-dist = [
     { name = "uvicorn", specifier = ">=0.20.0" },
     { name = "wheel", marker = "extra == 'dev'" },
 ]
-provides-extras = ["dev", "mlx", "vision", "audio"]
+provides-extras = ["llama-cpp", "dev", "mlx", "vision", "audio"]
 
 [[package]]
 name = "markdown-it-py"

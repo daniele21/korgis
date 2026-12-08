@@ -127,7 +127,7 @@ jobs:
           from pathlib import Path
           project = tomllib.loads(Path('pyproject.toml').read_text())
           lock = tomllib.loads(Path('uv.lock').read_text())
-          assert any(d.startswith('llama-cpp-python>=0.3.36,<0.4.0') for d in project['project']['dependencies'])
+          assert any(d.startswith('llama-cpp-python>=0.3.36,<0.4.0') for d in project['project']['optional-dependencies']['llama-cpp'])
           binding = next(p for p in lock['package'] if p['name'] == 'llama-cpp-python')
           assert binding['version'] == '0.3.36'
           PY
