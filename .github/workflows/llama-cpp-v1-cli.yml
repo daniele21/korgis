@@ -110,8 +110,8 @@ jobs:
           fi
           echo "Exact-tag llama-server CLI capability probe: PASS (no GGUF model executed)."
 
-  pinned-python-lock:
-    name: Verify exact Python binding lock
+  distribution-python-lock:
+    name: Verify Python distribution lock
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -125,11 +125,9 @@ jobs:
           python3 - <<'PY'
           import tomllib
           from pathlib import Path
-          project = tomllib.loads(Path('pyproject.toml').read_text())
           lock = tomllib.loads(Path('uv.lock').read_text())
-          assert any(d.startswith('llama-cpp-python>=0.3.36,<0.4.0') for d in project['project']['optional-dependencies']['llama-cpp'])
-          binding = next(p for p in lock['package'] if p['name'] == 'llama-cpp-python')
-          assert binding['version'] == '0.3.36'
+          names = {package['name'] for package in lock['package']}
+          assert names.isdisjoint({'llama-cpp-python', 'diskcache'})
           PY
 
   hosted-macos-metal:

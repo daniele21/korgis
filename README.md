@@ -64,10 +64,9 @@ python3 -m pip install 'uv==0.8.13'
 uv sync --frozen --extra dev
 ```
 
-The in-process `llama_cpp` backend requires `uv sync --frozen --extra llama-cpp`.
-This optional backend carries the `diskcache` dependency tracked by
-[CVE-2025-69872](https://github.com/advisories/GHSA-w8v5-vhqr-4h9v).
-
+GGUF models in the bundled registry use the native `llama_server` backend.
+The Python distribution excludes the in-process binding and its
+[affected diskcache dependency](https://github.com/advisories/GHSA-w8v5-vhqr-4h9v).
 
 ### 2. Download and start a model
 

@@ -21,7 +21,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-llama-cpp = ["llama-cpp-python>=0.3.36,<0.4.0"]
 dev = [
     "pytest",
     "httpx",

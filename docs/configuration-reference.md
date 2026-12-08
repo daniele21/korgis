@@ -259,15 +259,9 @@ disable v1-only FP8/MoE flags and restore the previous verified binary path
 (or unset the variable if it was originally discovered). Do not delete
 the earlier binary until tests with a real GGUF pass.
 
-The separately packaged **in-process** `llama-cpp-python` binding is
-locked to `0.3.36` (bounded to the 0.3.x line), versus the previous
-`0.3.28`. Its vendored llama.cpp source is commit `0c1e57098` from
-2026-10-01; it is **not llama.cpp v1.0.0**. Do not link its native
-libraries to the external v1 server. To produce a Metal-enabled
-Python binding on macOS, an explicit native rebuild may be required,
-for example with `CMAKE_ARGS='-DGGML_METAL=on'` when installing the
-locked environment. The dependency bump alone does not prove any Metal
-offloading, real-model inference, speedup or safe reclamation.
+The in-process `llama_cpp` adapter requires an independently supplied
+Python binding. For GGUF models in the bundled registry, use the native
+`llama_server` backend and its verified executable.
 
 ## Security-sensitive settings
 

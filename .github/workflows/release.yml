@@ -35,7 +35,7 @@ jobs:
       - name: Sync locked release build toolchain
         # Release packaging is backend-neutral; the native llama.cpp runtime does
         # not need to be compiled merely to build the Python distributables.
-        run: uv sync --frozen --extra dev --no-install-package llama-cpp-python
+        run: uv sync --frozen --extra dev
       - name: Build staged identified bundle from locked toolchain
         env:
           LOCAL_LLM_BUILD_CHANNEL: release
