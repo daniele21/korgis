@@ -88,6 +88,56 @@ models:
       enable_thinking: true
     tags: [reasoning, small, 4b]
 
+  olmoe-1b-7b-0924-instruct-q4km-pilot:
+    model_id: allenai/OLMoE-1B-7B-0924-Instruct-GGUF
+    backend: llama_server
+    filename: olmoe-1b-7b-0924-instruct-q4_k_m.gguf
+    lmstudio_path: allenai/OLMoE-1B-7B-0924-Instruct-GGUF
+    sha256: 8c310f1435a1222338fd2d3d974975be9cd908180b644bab0c2a94da1ac32f3f
+    quantization: Q4_K_M
+    thinking_mode: none
+    params:
+      ctx_size: 1024
+      max_concurrent_requests: 1
+      llama_server_bin: ~/.local-llm/engines/llama-cpp/v1.1.1-1579b02/bin/llama-server
+      llama_server_load_mode: mmap
+      llama_server_lazy_mode: "on"
+      llama_server_expert_placement: auto
+      llama_server_gpu_layers: all
+      llama_server_fit: false
+      llama_server_cache_ram_mib: 0
+      n_batch: 128
+      n_ubatch: 128
+    tags: [local, moe, experimental]
+
+  qwen4-35b-a3b-ud-q4km:
+    model_id: unsloth/Qwen4-35B-A3B-GGUF
+    backend: llama_server
+    filename: Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf
+    lmstudio_path: unsloth/Qwen4-35B-A3B-GGUF
+    quantization: UD-Q4_K_M
+    thinking_mode: switchable
+    params:
+      ctx_size: 8192
+      startup_timeout: 600
+      max_concurrent_requests: 1
+      default_temperature: 0.0
+      enable_thinking: false
+      show_thinking: false
+      llama_server_bin_env: QWEN4_LLAMA_SERVER_BIN
+      llama_server_bin: ~/.local-llm/engines/llama-cpp/v1.1.1-1579b02/bin/llama-server
+      llama_server_load_mode: mmap
+      llama_server_lazy_mode: "on"
+      llama_server_expert_placement: auto
+      llama_server_fit: true
+      llama_server_fit_target_mib: 6144
+      llama_server_fit_ctx: 8192
+      llama_server_gpu_layers: auto
+      llama_server_cache_ram_mib: 0
+      n_batch: 128
+      n_ubatch: 128
+    tags: [local, open-weight, qwen, moe, experimental, local-benchmark]
+
   qwen3.5-4b-q4km:
     filename: "Qwen3.5-4B-Q4_K_M.gguf"
     url: "https://huggingface.co/lmstudio-community/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf"

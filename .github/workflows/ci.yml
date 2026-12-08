@@ -149,7 +149,7 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: "3.11"}
       - run: python -m pip install "uv==${UV_VERSION}"
-      - run: uv sync --frozen --extra dev --no-install-package llama-cpp-python
+      - run: uv sync --frozen --extra dev
       - run: uv run --no-sync ruff check src/ tests/ --select E9,F63,F7,F82
 
   python-fast:
@@ -163,7 +163,7 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: "3.11"}
       - run: python -m pip install "uv==${UV_VERSION}"
-      - run: uv sync --frozen --extra dev --no-install-package llama-cpp-python
+      - run: uv sync --frozen --extra dev
       - run: uv run --no-sync pytest tests/ -q --tb=short
 
   python-matrix:
@@ -180,7 +180,7 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: "${{ matrix.python-version }}"}
       - run: python -m pip install "uv==${UV_VERSION}"
-      - run: uv sync --frozen --extra dev --no-install-package llama-cpp-python
+      - run: uv sync --frozen --extra dev
       - run: uv run --no-sync pytest tests/ -v --tb=short
 
   browser-e2e:
@@ -197,7 +197,7 @@ jobs:
       - uses: actions/setup-node@v4
         with: {node-version: "20"}
       - run: python -m pip install "uv==${UV_VERSION}"
-      - run: uv sync --frozen --extra dev --no-install-package llama-cpp-python
+      - run: uv sync --frozen --extra dev
       - run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npx playwright install --with-deps chromium
@@ -235,7 +235,7 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: "3.11"}
       - run: python -m pip install "uv==${UV_VERSION}"
-      - run: uv sync --frozen --extra dev --no-install-package llama-cpp-python
+      - run: uv sync --frozen --extra dev
       - name: Build and fresh-install smoke
         run: |
           uv run --no-sync python scripts/build_artifacts.py --output-root dist --channel package-smoke --variant wheel-sdist
@@ -262,7 +262,7 @@ jobs:
       - run: |
           python scripts/verify_security_exceptions.py
           uv export --frozen --no-dev --no-emit-project --format requirements-txt --output-file audited-requirements.txt
-          python -m pip_audit --requirement audited-requirements.txt --no-deps --disable-pip --ignore-vuln PYSEC-2026-2447
+          python -m pip_audit --requirement audited-requirements.txt --no-deps --disable-pip
       - run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npm audit --audit-level=high
@@ -278,7 +278,7 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: "3.11"}
       - run: python -m pip install "uv==${UV_VERSION}"
-      - run: uv sync --frozen --extra dev --no-install-package llama-cpp-python
+      - run: uv sync --frozen --extra dev
       - name: Run all L1/L2 repository fitness functions
         run: uv run --no-sync python scripts/verify_repository.py
       - name: Exercise artifact identity, promotion and bounded retention

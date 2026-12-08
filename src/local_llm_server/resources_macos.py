@@ -6,13 +6,15 @@ OS counters; unsupported measurements remain explicitly unavailable.
 """
 from __future__ import annotations
 
+import math
 import os
 import re
 import subprocess
 import time
 from collections.abc import Callable
 
-from .resources import ResourceValue, ResourceValueSource, SystemResourceSnapshot
+from .resources import NativeMemoryEvidence, ResourceValue, ResourceValueSource, SystemResourceSnapshot
+from .resources_macos_native import read_native_pressure_level, read_native_swap_used
 
 CommandRunner = Callable[[tuple[str, ...]], str]
 
@@ -26,11 +28,23 @@ class MacOSResourceObserver:
     ) -> None:
         self._run_command = run_command or _default_run_command
         self._clock = clock
+        # Injected text command runners remain deterministic; production prefers
+        # the kernel counter and falls back to the existing text adapter.
+        self._use_native_swap = run_command is None
 
     def snapshot(self) -> SystemResourceSnapshot:
         total = _read_total_memory(self._run_command)
-        available = _read_available_memory(self._run_command)
+        available, native_memory = _read_vm_memory(self._run_command)
+        pressure = read_native_pressure_level() if self._use_native_swap else ResourceValue.unavailable("level")
+        native_memory = NativeMemoryEvidence(
+            pressure_level=pressure, compressor_physical_bytes=native_memory.compressor_physical_bytes,
+            compressor_logical_bytes=native_memory.compressor_logical_bytes,
+            pageouts_bytes=native_memory.pageouts_bytes, swapouts_bytes=native_memory.swapouts_bytes,
+        )
         rss = read_process_rss(os.getpid(), run_command=self._run_command)
+        swap_used = read_native_swap_used() if self._use_native_swap else ResourceValue.unavailable("bytes")
+        if not swap_used.available:
+            swap_used = _read_swap_used(self._run_command)
         return SystemResourceSnapshot(
             captured_at_monotonic=self._clock(),
             platform="darwin",
@@ -41,6 +55,8 @@ class MacOSResourceObserver:
             accelerator_memory_bytes=ResourceValue.unavailable("bytes"),
             process_rss_bytes=rss,
             thermal_pressure=ResourceValue.unavailable("level"),
+            swap_used_bytes=swap_used,
+            native_memory=native_memory,
         )
 
 
@@ -74,28 +90,64 @@ def _read_total_memory(run_command: CommandRunner) -> ResourceValue:
     return ResourceValue(value, ResourceValueSource.MEASURED, "bytes")
 
 
-def _read_available_memory(run_command: CommandRunner) -> ResourceValue:
-    """Estimate reclaimable host memory from vm_stat page counters.
+def _read_vm_memory(run_command: CommandRunner) -> tuple[ResourceValue, NativeMemoryEvidence]:
+    """One vm_stat read for availability and independent compressor/I/O counters.
 
-    ``Pages free``, ``Pages inactive`` and ``Pages speculative`` are OS-measured
-    counters. Their sum is an operational approximation for immediately free or
-    reclaimable memory, not a claim about a separate GPU memory budget.
+    The availability sum remains the existing operational approximation.
+    Compressed and file-backed categories must not be added as extra capacity.
     """
+    unavailable = ResourceValue.unavailable("bytes")
     try:
         raw = run_command(("vm_stat",))
     except (OSError, subprocess.SubprocessError):
-        return ResourceValue.unavailable("bytes")
-
+        return unavailable, NativeMemoryEvidence()
     page_size = _parse_page_size(raw)
     if page_size is None:
+        return unavailable, NativeMemoryEvidence()
+    counters = _parse_vm_stat_counters(raw)
+
+    def bytes_for(key: str) -> ResourceValue:
+        pages = counters.get(key)
+        if type(pages) is not int or pages < 0:
+            return unavailable
+        return ResourceValue(pages * page_size, ResourceValueSource.MEASURED, "bytes")
+
+    reclaimable = [bytes_for(key) for key in ("Pages free", "Pages inactive", "Pages speculative")]
+    available = (
+        ResourceValue(sum(int(v.value) for v in reclaimable), ResourceValueSource.MEASURED, "bytes")
+        if all(v.available for v in reclaimable) else unavailable
+    )
+    return available, NativeMemoryEvidence(
+        compressor_physical_bytes=bytes_for("Pages occupied by compressor"),
+        compressor_logical_bytes=bytes_for("Pages stored in compressor"),
+        pageouts_bytes=bytes_for("Pageouts"),
+        swapouts_bytes=bytes_for("Swapouts"),
+    )
+
+
+def _read_available_memory(run_command: CommandRunner) -> ResourceValue:
+    return _read_vm_memory(run_command)[0]
+
+
+def _read_swap_used(run_command: CommandRunner) -> ResourceValue:
+    """Read macOS swap usage without interpreting cumulative swap as current pressure.
+
+    `vm.swapusage` reports approximate values with binary K/M/G/T units.
+    Missing or malformed counters stay unavailable: zero is never invented.
+    """
+    try:
+        raw = run_command(("sysctl", "vm.swapusage"))
+    except (OSError, KeyError, subprocess.SubprocessError):
         return ResourceValue.unavailable("bytes")
 
-    counters = _parse_vm_stat_counters(raw)
-    required = ("Pages free", "Pages inactive", "Pages speculative")
-    if not all(key in counters for key in required):
+    match = re.search(r"\bused\s*=\s*(\d+(?:\.\d+)?)\s*([KMGT])B?\b", raw, flags=re.IGNORECASE)
+    if match is None:
         return ResourceValue.unavailable("bytes")
-    pages = sum(counters[key] for key in required)
-    return ResourceValue(pages * page_size, ResourceValueSource.MEASURED, "bytes")
+    used = float(match.group(1))
+    if not math.isfinite(used) or used < 0:
+        return ResourceValue.unavailable("bytes")
+    factor = {"K": 1, "M": 2, "G": 3, "T": 4}[match.group(2).upper()]
+    return ResourceValue(int(used * 1024 ** factor), ResourceValueSource.MEASURED, "bytes")
 
 
 def _parse_page_size(raw: str) -> int | None:
@@ -126,6 +178,6 @@ def _default_run_command(command: tuple[str, ...]) -> str:
         capture_output=True,
         text=True,
         check=True,
-        timeout=5,
+        timeout=2,
     )
     return result.stdout

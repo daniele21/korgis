@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .core.contracts import InferenceRequest
+from .gguf_artifacts import gguf_bundle_disk_bytes, is_numbered_gguf
 
 _GIB = 1024**3
 _MIB = 1024**2
@@ -86,6 +87,8 @@ def resident_memory_envelope(config: Mapping[str, Any]) -> MemoryEnvelope:
     """Build the configured resident-memory estimate for one runtime."""
     override = _non_negative_int(config.get("resource_estimate_bytes"))
     weights = _model_weights_component(config)
+    moe_stream_cache = _moe_stream_cache_component(config)
+    moe_host_cache = _moe_host_cache_component(config)
     backend_overhead = _configured_component(
         "backend_overhead",
         config.get("resource_backend_overhead_bytes"),
@@ -104,6 +107,8 @@ def resident_memory_envelope(config: Mapping[str, Any]) -> MemoryEnvelope:
         scope="resident",
         components=(
             weights,
+            *((moe_stream_cache,) if moe_stream_cache is not None else ()),
+            *((moe_host_cache,) if moe_host_cache is not None else ()),
             backend_overhead,
             context_cache,
             prompt_cache,
@@ -178,8 +183,41 @@ def transcription_memory_envelope(
     )
 
 
+def _moe_host_cache_component(config: Mapping[str, Any]) -> MemoryComponent | None:
+    """Add v1 MoE cache capacity without discounting model weights."""
+    budget = config.get("llama_server_moe_cache_mib")
+    if budget is None:
+        return None
+    if isinstance(budget, bool) or not isinstance(budget, int) or budget <= 0:
+        raise ValueError("llama_server_moe_cache_mib must be a positive integer")
+    # CPU and GPU share physical memory on Apple Silicon: no free RAM credit.
+    return MemoryComponent(
+        "moe_host_cache",
+        budget * _MIB,
+        "configured_v1_moe_cache_upper_budget",
+    )
+
+
+def _moe_stream_cache_component(config: Mapping[str, Any]) -> MemoryComponent | None:
+    budget = config.get("llama_server_moe_stream_cache_gib")
+    if budget is None:
+        return None
+    if isinstance(budget, bool) or not (isinstance(budget, int) or (
+        isinstance(budget, str) and budget.isascii() and budget.isdecimal()
+    )) or int(budget) <= 0:
+        raise ValueError("llama_server_moe_stream_cache_gib must be a positive integer")
+    # Conservative additive estimate; not a substitute for the full GGUF.
+    # A smaller resident expert budget needs representative hardware calibration.
+    return MemoryComponent("moe_stream_cache", int(budget) * _GIB, "configured_cache_upper_budget")
+
+
 def _model_weights_component(config: Mapping[str, Any]) -> MemoryComponent:
     explicit = _non_negative_int(config.get("resource_model_weights_bytes"))
+    model_path = config.get("model_path")
+    if model_path and is_numbered_gguf(str(model_path)):
+        full_bytes = gguf_bundle_disk_bytes(str(model_path))
+        return MemoryComponent("model_weights", max(full_bytes, explicit or 0),
+                               "artifact_gguf_shards_full_size")
     if explicit is not None:
         return MemoryComponent("model_weights", explicit, "configured")
 

@@ -12,11 +12,12 @@ from dataclasses import dataclass
 from enum import Enum
 from math import ceil
 from typing import TYPE_CHECKING
+from collections.abc import Sequence
 
 from .resources import ResourceBudget, ResourcePressure, ResourceValueSource, classify_memory_pressure
 
 if TYPE_CHECKING:
-    from .resources import ResourceObserver
+    from .resources import ResourceObserver, SystemResourceSnapshot
 
 
 class AdmissionDecision(str, Enum):
@@ -203,6 +204,116 @@ class ResourceManager:
                 reservations = (item for item in reservations if item.kind is kind)
             return tuple(sorted(reservations, key=lambda item: item.reservation_id))
 
+    def preview_reservation(self, requested_bytes: int) -> AdmissionResult:
+        """Read-only snapshot of canonical reservation admission.
+
+        Applies the same configured ledger, pending-load growth allowance and
+        host-pressure gate as reserve(), but never creates a reservation.
+        A non-rejected preview is NOT permission to load: host availability
+        may change and reserve()/commit() remain authoritative.
+        """
+        if requested_bytes < 0:
+            raise ValueError("requested_bytes must be >= 0")
+        with self._lock:
+            return self._decision_for(requested_bytes)
+
+    def preview_memory_window(
+        self, samples: Sequence[SystemResourceSnapshot], *, candidate_bytes: Sequence[int],
+    ) -> dict[str, object]:
+        """Shadow-only comparison on the same captured samples and live ledger.
+
+        The candidates are diagnostic stage sizes, not model resident bounds.
+        The current policy remains the sole admission authority. Existing swap
+        occupancy is reported, not treated as fresh paging or extra capacity.
+        """
+        if (not 1 <= len(candidate_bytes) <= 8
+                or any(type(n) is not int or not 0 < n <= 256*1024**2 for n in candidate_bytes)):
+            raise ValueError("invalid bounded probe candidates")
+        sizes = tuple(sorted(set(candidate_bytes)))
+        if not 3 <= len(samples) <= 8:
+            raise ValueError("memory window requires three to eight samples")
+
+        def measured(value, unit):
+            return (value.value if value.source is ResourceValueSource.MEASURED
+                    and type(value.value) is int and value.value >= 0 and value.unit == unit else None)
+
+        rows = []
+        for sample in samples:
+            native = sample.native_memory
+            rows.append({
+                "captured_at_monotonic": sample.captured_at_monotonic,
+                "available_bytes": measured(sample.available_memory_bytes, "bytes"),
+                "total_bytes": measured(sample.total_memory_bytes, "bytes"),
+                "derived_pressure": classify_memory_pressure(sample).value,
+                "native_pressure_level": measured(native.pressure_level, "level"),
+                "swap_used_bytes": measured(sample.swap_used_bytes, "bytes"),
+                "compressor_physical_bytes": measured(native.compressor_physical_bytes, "bytes"),
+                "compressor_logical_bytes": measured(native.compressor_logical_bytes, "bytes"),
+                "pageouts_bytes": measured(native.pageouts_bytes, "bytes"),
+                "swapouts_bytes": measured(native.swapouts_bytes, "bytes"),
+            })
+        result = {"scope": "shadow_only", "assessment": "inconclusive", "reason": "observations_unavailable",
+                  "load_authorized": False, "admission_discount_allowed": False,
+                  "recommended_probe_bytes": None, "samples": rows, "candidates": [],
+                  "deltas": None}
+        # Native warning/critical must remain visible even if other evidence is missing.
+        if any(row["native_pressure_level"] in (2, 4) for row in rows):
+            result.update(assessment="blocked", reason="native_pressure_warning_or_critical")
+        timestamps = [s.captured_at_monotonic for s in samples]
+        required = ("available_bytes", "total_bytes", "native_pressure_level", "swap_used_bytes",
+                    "compressor_physical_bytes", "compressor_logical_bytes", "pageouts_bytes", "swapouts_bytes")
+        if (any(s.platform != "darwin" for s in samples)
+                or any(not 0 < b-a <= 10 for a,b in zip(timestamps,timestamps[1:]))
+                or not 0 < timestamps[-1]-timestamps[0] <= 30
+                or any(row[key] is None for row in rows for key in required)
+                or any(row["native_pressure_level"] not in (1, 2, 4) for row in rows)
+                or any(not 0 < row["total_bytes"] or not 0 <= row["available_bytes"] <= row["total_bytes"] for row in rows)
+                or len({row["total_bytes"] for row in rows}) != 1):
+            return result
+        counters = ("pageouts_bytes", "swapouts_bytes")
+        if any(b[key] < a[key] for a,b in zip(rows,rows[1:]) for key in counters):
+            if result["assessment"] != "blocked":
+                result["reason"] = "counter_reset"
+            return result
+        tracked = ("available_bytes", "swap_used_bytes", "compressor_physical_bytes",
+                   "compressor_logical_bytes", *counters)
+        result["deltas"] = {key: rows[-1][key]-rows[0][key] for key in tracked}
+        if result["assessment"] == "blocked":
+            return result
+        if any(row["derived_pressure"] in ("elevated", "critical") for row in rows):
+            result.update(assessment="blocked", reason="derived_pressure_gate")
+            return result
+        if (any(b[key] > a[key] for a,b in zip(rows,rows[1:]) for key in counters)
+                or max(row["swap_used_bytes"] for row in rows) > rows[0]["swap_used_bytes"]):
+            result.update(assessment="blocked", reason="paging_or_swap_growth_observed")
+            return result
+        # A growing compressor can be normal; do not infer capacity from it.
+        # Keep such windows inconclusive until the trend is stable.
+        if any(b["compressor_physical_bytes"] > a["compressor_physical_bytes"]
+               for a,b in zip(rows,rows[1:])):
+            result["reason"] = "compressor_growth_observed"
+            return result
+        with self._lock:
+            if not self.host_protection_enabled:
+                result["reason"] = "host_guard_unavailable"
+                return result
+            candidates = []
+            for size in sizes:
+                decisions = [self._decision_for(size, snapshot=sample) for sample in samples]
+                admissible = all(d.decision is AdmissionDecision.ADMIT for d in decisions)
+                candidates.append({"bytes": size, "existing_policy_admits_all": admissible,
+                                   "refusal_reason": next((d.reason for d in decisions
+                                                         if d.decision is not AdmissionDecision.ADMIT), None)})
+            result["candidates"] = candidates
+        admitted = [row["bytes"] for row in candidates if row["existing_policy_admits_all"]]
+        if admitted:
+            result.update(assessment="eligible_for_existing_bounded_probe",
+                          reason="stable_window_and_existing_policy",
+                          recommended_probe_bytes=max(admitted))
+        else:
+            result.update(assessment="blocked", reason="existing_policy_refusal")
+        return result
+
     def reserve(
         self,
         reservation_id: str,
@@ -294,6 +405,7 @@ class ResourceManager:
         requested_bytes: int,
         *,
         admission_profile: HostAdmissionProfile = HostAdmissionProfile.STANDARD,
+        snapshot: SystemResourceSnapshot | None = None,
     ) -> AdmissionResult:
         usable = self._budget.usable_bytes
         accounted = sum(item.accounted_bytes for item in self._reservations.values())
@@ -304,7 +416,7 @@ class ResourceManager:
                 reason="configured usable budget would be exceeded",
             )
         host = self._check_host_available(
-            requested_bytes, admission_profile=admission_profile,
+            requested_bytes, admission_profile=admission_profile, snapshot=snapshot,
         )
         if host is not None and host.decision is AdmissionDecision.REJECT:
             return host
@@ -326,9 +438,15 @@ class ResourceManager:
             ),
         )
 
+    def _host_pressure_and_reserve(self, snapshot: SystemResourceSnapshot) -> tuple[ResourcePressure, int]:
+        pressure = self._effective_pressure(classify_memory_pressure(snapshot))
+        total = snapshot.total_memory_bytes.value
+        return pressure, max(2 * 1024**3, min(6 * 1024**3, ceil(total * 0.1875)))
+
     def _check_host_available(
         self, requested_bytes: int, *, exclude_reservation_id: str | None = None,
         admission_profile: HostAdmissionProfile = HostAdmissionProfile.STANDARD,
+        snapshot: SystemResourceSnapshot | None = None,
     ) -> AdmissionResult | None:
         """Live admission, separate from the configured per-Korgis ledger.
 
@@ -340,9 +458,9 @@ class ResourceManager:
         observer = self._host_observer
         if observer is None:
             return None
-        snapshot = None
         try:
-            snapshot = observer.snapshot()
+            if snapshot is None:
+                snapshot = observer.snapshot()
             total = snapshot.total_memory_bytes.value
             available = snapshot.available_memory_bytes.value
         except Exception:
@@ -362,7 +480,7 @@ class ResourceManager:
         # The conservative OS reserve alone is not enough when the measured
         # host is already under pressure (especially with a small new load).
         # No resident runtime is unloaded here; admission only rejects.
-        pressure = self._effective_pressure(classify_memory_pressure(snapshot))
+        pressure, reserve = self._host_pressure_and_reserve(snapshot)
         if pressure in {ResourcePressure.ELEVATED, ResourcePressure.CRITICAL}:
             return self._result(
                 AdmissionDecision.REJECT,
@@ -378,7 +496,6 @@ class ResourceManager:
             reserve = max(2 * 1024**3, min(3 * 1024**3, ceil(total * 0.09375)))
             growth_factor = 1.25
         else:
-            reserve = max(2 * 1024**3, min(6 * 1024**3, ceil(total * 0.1875)))
             growth_factor = 1.5
         pending = sum(
             entry.accounted_bytes

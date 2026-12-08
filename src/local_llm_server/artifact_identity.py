@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .model_sources import ResolvedModel
+from .gguf_artifacts import gguf_shard_paths, is_numbered_gguf
 
 
 class ArtifactSourceKind(str, Enum):
@@ -71,13 +72,61 @@ class ArtifactIdentity:
 
 
 @dataclass(frozen=True, slots=True)
-class ArtifactVerificationReceipt:
-    """Local cache receipt for an explicitly hashed single-file artifact.
+class ArtifactShardStamp:
+    path: str
+    sha256: str
+    size_bytes: int
+    mtime_ns: int
+    ctime_ns: int
+    inode: int
+    device: int
 
-    ``artifact_path`` and stat fields are deliberately private/local metadata.
-    Consumers may reuse the strong digest only while ``matches_file`` remains
-    true. Directories and multi-file snapshots require a future manifest design
-    and cannot be represented by this single-file receipt.
+    def __post_init__(self) -> None:
+        _validate_sha256(self.sha256)
+        if not isinstance(self.path, str) or not self.path or any(
+            type(value) is not int for value in (
+                self.size_bytes, self.mtime_ns, self.ctime_ns, self.inode, self.device
+            )
+        ) or self.size_bytes <= 0 or min(
+            self.mtime_ns, self.ctime_ns, self.inode, self.device
+        ) < 0:
+            raise ValueError("invalid_gguf_shard_stamp")
+
+    @classmethod
+    def from_file(cls, path: Path, sha256: str) -> "ArtifactShardStamp":
+        info = path.stat()
+        return cls(str(path), sha256, info.st_size, info.st_mtime_ns,
+                   info.st_ctime_ns, info.st_ino, info.st_dev)
+
+    def matches(self, path: Path) -> bool:
+        try:
+            return self == self.from_file(path, self.sha256)
+        except (OSError, ValueError):
+            return False
+
+    def private_payload(self) -> dict[str, object]:
+        return {
+            "path": self.path, "sha256": self.sha256, "size_bytes": self.size_bytes,
+            "mtime_ns": self.mtime_ns, "ctime_ns": self.ctime_ns,
+            "inode": self.inode, "device": self.device,
+        }
+
+
+def gguf_manifest_digest(shards: tuple[ArtifactShardStamp, ...]) -> str:
+    """Ordered content identity, independent of private paths and timestamps."""
+    payload = {"schema": "gguf-numbered-shards-v1",
+               "files": [{"sha256": s.sha256, "size_bytes": s.size_bytes}
+                         for s in shards]}
+    return hashlib.sha256(json.dumps(payload, sort_keys=True,
+                                     separators=(",", ":")).encode()).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class ArtifactVerificationReceipt:
+    """Local receipt for a single file or complete numbered GGUF bundle.
+
+    Paths and stamps are private. Bundle digests are ordered manifests,
+    never the hash of the first file. Arbitrary directories remain unsupported.
     """
 
     logical_id: str
@@ -87,6 +136,7 @@ class ArtifactVerificationReceipt:
     mtime_ns: int
     inode: int | None = None
     device: int | None = None
+    shards: tuple[ArtifactShardStamp, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.logical_id.strip():
@@ -98,6 +148,12 @@ class ArtifactVerificationReceipt:
             raise ValueError("size_bytes must be >= 0")
         if self.mtime_ns < 0:
             raise ValueError("mtime_ns must be >= 0")
+        if self.shards and (len(self.shards) > 64
+                or self.artifact_path != self.shards[0].path
+                or not is_numbered_gguf(self.artifact_path)
+                or self.size_bytes != sum(s.size_bytes for s in self.shards)
+                or self.sha256 != gguf_manifest_digest(self.shards)):
+            raise ValueError("invalid_gguf_manifest_receipt")
 
     @classmethod
     def for_file(
@@ -108,6 +164,8 @@ class ArtifactVerificationReceipt:
         sha256: str,
     ) -> "ArtifactVerificationReceipt":
         """Bind a caller-supplied strong digest to the current local file stamp."""
+        if is_numbered_gguf(artifact_path):
+            raise ValueError("numbered GGUF requires a complete manifest receipt")
         path = Path(artifact_path).expanduser().resolve()
         if not path.is_file():
             raise ValueError("single-file verification receipt requires a regular file")
@@ -122,9 +180,40 @@ class ArtifactVerificationReceipt:
             device=_optional_stat_int(stat.st_dev),
         )
 
+    @classmethod
+    def for_gguf_bundle(
+        cls, logical_id: str, artifact_path: str | Path, *, avoid_cache: bool = False,
+    ) -> "ArtifactVerificationReceipt":
+        from .gguf_metadata import bundle_headers
+
+        if not is_numbered_gguf(artifact_path):
+            raise ValueError("numbered_gguf_required")
+        paths = gguf_shard_paths(artifact_path)
+        before = tuple(ArtifactShardStamp.from_file(p, "0" * 64) for p in paths)
+        bundle_headers(paths[0])
+        hash_options = {"avoid_cache": True} if avoid_cache else {}
+        shards = tuple(ArtifactShardStamp.from_file(p, sha256_file(p, **hash_options)) for p in paths)
+        if not all(s.matches(p) and old.matches(p) for s, old, p in zip(shards, before, paths)):
+            raise ValueError("gguf_bundle_changed_during_verification")
+        first = shards[0]
+        return cls(logical_id, first.path, gguf_manifest_digest(shards),
+                   sum(s.size_bytes for s in shards), first.mtime_ns,
+                   first.inode, first.device, shards)
+
     def matches_file(self, artifact_path: str | Path | None = None) -> bool:
         """Return whether ordinary local replacement/change invalidates reuse."""
-        path = Path(artifact_path or self.artifact_path).expanduser().resolve()
+        candidate = artifact_path or self.artifact_path
+        if self.shards or is_numbered_gguf(candidate):
+            if not self.shards:
+                return False  # Old single-file receipts cannot certify a split model.
+            try:
+                paths = gguf_shard_paths(candidate)
+                return len(paths) == len(self.shards) and all(
+                    shard.matches(path) for shard, path in zip(self.shards, paths)
+                )
+            except (ValueError, OSError):
+                return False
+        path = Path(candidate).expanduser().resolve()
         if str(path) != self.artifact_path or not path.is_file():
             return False
         stat = path.stat()
@@ -146,6 +235,7 @@ class ArtifactVerificationReceipt:
             "mtime_ns": self.mtime_ns,
             "inode": self.inode,
             "device": self.device,
+            **({"shards": [s.private_payload() for s in self.shards]} if self.shards else {}),
         }
 
     @classmethod
@@ -153,6 +243,12 @@ class ArtifactVerificationReceipt:
         cls,
         payload: Mapping[str, Any],
     ) -> "ArtifactVerificationReceipt":
+        raw_shards = payload.get("shards", [])
+        if not isinstance(raw_shards, list) or len(raw_shards) > 64 or not all(
+            isinstance(part, dict) for part in raw_shards
+        ):
+            raise ValueError("invalid_gguf_manifest_receipt")
+        shards = tuple(ArtifactShardStamp(**part) for part in raw_shards)
         return cls(
             logical_id=str(payload.get("logical_id") or ""),
             artifact_path=str(payload.get("artifact_path") or ""),
@@ -161,6 +257,7 @@ class ArtifactVerificationReceipt:
             mtime_ns=int(payload.get("mtime_ns", -1)),
             inode=_optional_int(payload.get("inode")),
             device=_optional_int(payload.get("device")),
+            shards=shards,
         )
 
 
@@ -187,8 +284,12 @@ def identify_resolved_artifact(
     digest = None
     size_bytes = None
     if hash_local_file and resolved.local_path is not None and resolved.local_path.is_file():
-        digest = sha256_file(resolved.local_path)
-        size_bytes = resolved.local_path.stat().st_size
+        if is_numbered_gguf(resolved.local_path):
+            receipt = ArtifactVerificationReceipt.for_gguf_bundle(str(entry.get("model_id") or key), resolved.local_path)
+            digest, size_bytes = receipt.sha256, receipt.size_bytes
+        else:
+            digest = sha256_file(resolved.local_path)
+            size_bytes = resolved.local_path.stat().st_size
 
     return ArtifactIdentity(
         logical_id=str(entry.get("model_id") or key),
@@ -205,11 +306,14 @@ def identify_resolved_artifact(
     )
 
 
-def sha256_file(path: str | Path, *, chunk_size: int = 1024 * 1024) -> str:
+def sha256_file(path: str | Path, *, chunk_size: int = 1024 * 1024, avoid_cache: bool = False) -> str:
     """Explicitly hash a concrete artifact file; never called implicitly by UI refresh."""
     artifact = Path(path)
     hasher = hashlib.sha256()
     with artifact.open("rb") as handle:
+        if avoid_cache:
+            import fcntl
+            fcntl.fcntl(handle.fileno(), fcntl.F_NOCACHE, 1)
         while chunk := handle.read(chunk_size):
             hasher.update(chunk)
     return hasher.hexdigest()

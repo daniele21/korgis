@@ -16,6 +16,7 @@ from .artifact_identity import (
     VerificationState,
 )
 from .artifact_verification import ArtifactVerificationStore, verified_receipt_for_config
+from .gguf_artifacts import is_numbered_gguf
 from .llama_server_compat import probe_llama_server_version
 from .runtime_evidence import RuntimeIdentitySnapshot, build_and_attach_runtime_identity
 from .runtime_identity import BackendIdentity, backend_identity, local_hardware_profile
@@ -39,20 +40,36 @@ def capture_verified_runtime_identity(
 ) -> RuntimeIdentitySnapshot | None:
     """Attach identity once when artifact + backend evidence is strong enough."""
     cfg: Mapping[str, Any] = getattr(runtime, "cfg", {})
-    logical_id = str(cfg.get("model_id") or cfg.get("model") or runtime.key)
-    sha256, size_bytes = _verified_artifact_evidence(
-        cfg,
-        store=verification_store,
-    )
-    if sha256 is None:
+    artifact = resolve_verified_artifact_identity(runtime, store=verification_store)
+    if artifact is None:
         return None
-
     backend = resolve_backend_identity(runtime)
     if backend is None or backend.version is None:
         return None
 
+    return build_and_attach_runtime_identity(
+        runtime,
+        artifact_key=artifact.stable_key(),
+        backend=backend,
+        hardware=local_hardware_profile(
+            total_memory_bytes=total_memory_bytes,
+            accelerator=accelerator,
+        ),
+        resolved_config=cfg,
+    )
+
+
+def resolve_verified_artifact_identity(
+    runtime: Any, *, store: ArtifactVerificationStore | None = None,
+) -> ArtifactIdentity | None:
+    """Canonical current identity shared by capture and public evidence."""
+    cfg: Mapping[str, Any] = getattr(runtime, "cfg", {})
+    logical_id = str(cfg.get("model_id") or cfg.get("model") or runtime.key)
+    sha256, size_bytes = _verified_artifact_evidence(cfg, store=store)
+    if sha256 is None:
+        return None
     source_kind = _source_kind(cfg.get("model_source"))
-    artifact = ArtifactIdentity(
+    return ArtifactIdentity(
         logical_id=logical_id,
         source_kind=source_kind,
         source_ref=logical_id,
@@ -64,17 +81,6 @@ def capture_verified_runtime_identity(
         sha256=sha256,
         size_bytes=size_bytes,
         verification=VerificationState.VERIFIED,
-    )
-
-    return build_and_attach_runtime_identity(
-        runtime,
-        artifact_key=artifact.stable_key(),
-        backend=backend,
-        hardware=local_hardware_profile(
-            total_memory_bytes=total_memory_bytes,
-            accelerator=accelerator,
-        ),
-        resolved_config=cfg,
     )
 
 
@@ -118,6 +124,14 @@ def _verified_artifact_evidence(
     store: ArtifactVerificationStore | None,
 ) -> tuple[str | None, int | None]:
     explicit = cfg.get("artifact_sha256")
+    # A legacy single-file pin cannot establish a numbered model identity.
+    if is_numbered_gguf(str(cfg.get("model_path") or "")):
+        receipt = verified_receipt_for_config(cfg, store=store)
+        if receipt is None or not receipt.shards:
+            return None, None
+        if explicit is not None and explicit != receipt.sha256:
+            return None, None
+        return receipt.sha256, receipt.size_bytes
     if isinstance(explicit, str) and _valid_sha256(explicit):
         return explicit.lower(), _optional_size(cfg.get("artifact_size_bytes"))
 

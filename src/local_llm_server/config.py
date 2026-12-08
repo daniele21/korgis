@@ -51,12 +51,19 @@ _FALLBACKS: dict[str, Any] = {
     "llama_server_kv_unified": True,
     "llama_server_gpu_layers": "auto",
     "llama_server_load_mode": "auto",
+    "llama_server_lazy_mode": None,
+    "llama_server_expert_placement": None,
+    "llama_server_repack_mode": None,
     "llama_server_fit": True,
     "llama_server_fit_target_mib": None,
     "llama_server_fit_ctx": None,
     "llama_server_cache_type_k": None,
     "llama_server_cache_type_v": None,
     "llama_server_cache_ram_mib": None,
+    "llama_server_moe_stream_cache_gib": None,
+    "llama_server_moe_stream_io_threads": None,
+    "llama_server_moe_cache_mib": None,
+    "llama_server_moe_cache_cpu_share": None,
     "mlx_vlm_server_port": 8092,
     "sd_server_port": 8093,
     "sd_server_bin": None,
@@ -120,12 +127,19 @@ _ENV_MAP: dict[str, str] = {
     "llama_server_kv_unified": "LOCAL_LLM_SERVER_KV_UNIFIED",
     "llama_server_gpu_layers": "LOCAL_LLM_SERVER_GPU_LAYERS",
     "llama_server_load_mode": "LOCAL_LLM_SERVER_LOAD_MODE",
+    "llama_server_lazy_mode": "LOCAL_LLM_SERVER_LAZY_MODE",
+    "llama_server_expert_placement": "LOCAL_LLM_SERVER_EXPERT_PLACEMENT",
+    "llama_server_repack_mode": "LOCAL_LLM_SERVER_REPACK_MODE",
     "llama_server_fit": "LOCAL_LLM_SERVER_FIT",
     "llama_server_fit_target_mib": "LOCAL_LLM_SERVER_FIT_TARGET_MIB",
     "llama_server_fit_ctx": "LOCAL_LLM_SERVER_FIT_CTX",
     "llama_server_cache_type_k": "LOCAL_LLM_SERVER_CACHE_TYPE_K",
     "llama_server_cache_type_v": "LOCAL_LLM_SERVER_CACHE_TYPE_V",
     "llama_server_cache_ram_mib": "LOCAL_LLM_SERVER_CACHE_RAM_MIB",
+    "llama_server_moe_stream_cache_gib": "LOCAL_LLM_SERVER_MOE_STREAM_CACHE_GIB",
+    "llama_server_moe_stream_io_threads": "LOCAL_LLM_SERVER_MOE_STREAM_IO_THREADS",
+    "llama_server_moe_cache_mib": "LOCAL_LLM_SERVER_MOE_CACHE_MIB",
+    "llama_server_moe_cache_cpu_share": "LOCAL_LLM_SERVER_MOE_CACHE_CPU_SHARE",
     "mlx_vlm_server_port": "LOCAL_LLM_MLX_VLM_SERVER_PORT",
     "sd_server_port": "LOCAL_LLM_SD_SERVER_PORT",
     "sd_server_bin": "LOCAL_LLM_SD_SERVER_BIN",
@@ -182,10 +196,13 @@ _INT_ENV = {
     "max_concurrent_requests", "max_kv_size", "llama_server_min_build",
     "llama_server_fit_target_mib", "llama_server_fit_ctx",
     "llama_server_cache_ram_mib",
+    "llama_server_moe_stream_cache_gib", "llama_server_moe_stream_io_threads",
+    "llama_server_moe_cache_mib",
 }
 _FLOAT_ENV = {
     "default_temperature", "default_top_p", "default_min_p",
     "default_repeat_penalty", "image_guidance_scale", "sd_server_poll_interval_seconds",
+    "llama_server_moe_cache_cpu_share",
 }
 _RESOURCE_MEMORY_INT_ENV: dict[str, str] = {
     "resource_estimate_bytes": "LOCAL_LLM_RESOURCE_ESTIMATE_BYTES",
@@ -297,6 +314,32 @@ def build_config(
     cfg["download_url"] = download_url
     cfg["models_dir"] = models_dir
     cfg["backend"] = backend
+    lazy_mode = cfg["llama_server_lazy_mode"]
+    if lazy_mode is not None:
+        if backend != "llama_server":
+            raise ValueError("lazy tensor loading requires the llama_server backend")
+        if lazy_mode not in ("on", "auto", "off"):
+            raise ValueError("llama_server_lazy_mode must be on, auto, or off")
+    expert_placement = cfg["llama_server_expert_placement"]
+    if expert_placement is not None:
+        if backend != "llama_server" or expert_placement not in ("auto", "cpu"):
+            raise ValueError("expert placement requires llama_server and auto or cpu")
+    repack_mode = cfg["llama_server_repack_mode"]
+    if repack_mode is not None and (backend != "llama_server" or repack_mode not in ("on", "off")):
+        raise ValueError("llama_server_repack_mode requires llama_server and on or off")
+    if cfg["llama_server_moe_stream_cache_gib"] is not None and backend != "llama_server":
+        raise ValueError("MoE expert streaming requires the llama_server backend")
+    if (cfg["llama_server_moe_stream_io_threads"] is not None
+            and cfg["llama_server_moe_stream_cache_gib"] is None):
+        raise ValueError("MoE streaming I/O threads require a cache budget")
+    if (cfg["llama_server_moe_cache_mib"] is not None
+            or cfg["llama_server_moe_cache_cpu_share"] is not None) and backend != "llama_server":
+        raise ValueError("llama.cpp v1 MoE caching requires the llama_server backend")
+    if backend != "llama_server" and any(
+        str(cfg.get(key) or "").strip().lower() == "f8_e4m3"
+        for key in ("llama_server_cache_type_k", "llama_server_cache_type_v")
+    ):
+        raise ValueError("llama.cpp v1 FP8 KV cache requires the llama_server backend")
     cfg["quantization"] = explicit.get("quantization") or entry.get("quantization")
     cfg["mmproj_filename"] = entry.get("mmproj_filename")
     cfg["mmproj_url"] = entry.get("mmproj_url", "")
