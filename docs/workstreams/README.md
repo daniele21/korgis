@@ -21,3 +21,5 @@ Do not create separate plan/progress/status files for the same workstream. Git h
 - [MoE Out-of-Core Pilot](moe-out-of-core-pilot.md) — pinned experimental MoE expert streaming, conservative capacity preview and real-device calibration.
 
 - [Qwen4 Lazy Tensor Pilot](qwen4-lazy-pilot.md) — official backend, multi-shard GGUF and evidence-bound lazy memory accounting.
+
+- [DwarfStar Qwen4 Backend](dwarfstar-qwen4-backend.md) — pinned original specialist runtime, artifact compatibility, controlled resource admission and physical qualification.
