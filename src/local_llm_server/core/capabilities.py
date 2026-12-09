@@ -37,7 +37,7 @@ class ThinkingMode(str, Enum):
 # combinations fail explicitly at the engine boundary instead of dropping the
 # flag or mutating global model state.
 _REQUEST_SWITCHABLE_BACKENDS = frozenset(
-    {"llama_cpp", "gguf", "mlx", "llama_server", "mlx_vlm_server"}
+    {"llama_cpp", "gguf", "mlx", "llama_server", "mlx_vlm_server", "dwarfstar"}
 )
 
 

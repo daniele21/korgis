@@ -38,6 +38,7 @@ _BACKEND_CONFIG_CAPABILITIES: dict[str, tuple[str, ...]] = {
         "timeout", "offload_kqv", "flash_attn", "use_mmap",
     ),
     "llama_server": ("ctx_size", "timeout", "max_concurrent_requests"),
+    "dwarfstar": ("ctx_size", "timeout"),
     "mlx": ("max_kv_size",),
     "mlx_vlm_server": ("timeout", "max_concurrent_requests", "max_kv_size"),
     "mflux_image": (
@@ -230,11 +231,13 @@ class ModelRuntimeManager:
 
     _PORT_FIELDS = {
         "llama_server": "llama_server_port",
+        "dwarfstar": "dwarfstar_port",
         "mlx_vlm_server": "mlx_vlm_server_port",
         "stable_diffusion_cpp_image": "sd_server_port",
     }
     _DEFAULT_PRIVATE_PORTS = {
         "llama_server": 8091,
+        "dwarfstar": 8094,
         "mlx_vlm_server": 8092,
         "stable_diffusion_cpp_image": 8093,
     }
@@ -640,6 +643,11 @@ class ModelRuntimeManager:
         )
 
     def _reserve_runtime_load(self, runtime_key: str, cfg: dict[str, Any]) -> str | None:
+        if cfg.get("backend") == "dwarfstar":
+            from .dwarfstar_backend import prepare_admission
+            if self._resource_manager is None or not self._resource_manager.host_protection_enabled:
+                raise ValueError("DwarfStar requires host-protected ResourceManager")
+            prepare_admission(cfg)
         profile_name = str(cfg.get("resource_admission_profile") or "standard")
         try:
             profile = HostAdmissionProfile(profile_name)

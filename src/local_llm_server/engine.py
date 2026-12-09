@@ -378,6 +378,9 @@ class LlamaServerEngine:
                 logger.info("llama-server ready on %s", self.base_url)
             return ready
 
+    def _open_http(self, request, *, timeout):
+        return urllib.request.urlopen(request, timeout=timeout)
+
     def _request(self, payload: dict[str, Any], *, stream: bool) -> Any:
         kwargs = dict(payload)
         enable_thinking = kwargs.pop("enable_thinking", None)
@@ -395,13 +398,13 @@ class LlamaServerEngine:
         )
 
         if not stream:
-            with urllib.request.urlopen(
+            with self._open_http(
                 request, timeout=float(self.cfg.get("timeout") or 1200)
             ) as response:
                 return json.loads(response.read().decode("utf-8"))
 
         def iter_chunks() -> Iterator[dict[str, Any]]:
-            with urllib.request.urlopen(
+            with self._open_http(
                 request, timeout=float(self.cfg.get("timeout") or 1200)
             ) as response:
                 for raw_line in response:
@@ -578,6 +581,10 @@ def load_llm(cfg: dict[str, Any]) -> Any:
 
     if backend == "llama_server":
         return LlamaServerEngine(cfg)
+
+    if backend == "dwarfstar":
+        from .dwarfstar_backend import DwarfStarEngine
+        return DwarfStarEngine(cfg)
 
     if backend == "mlx_vlm_server":
         return MLXVLMServerEngine(cfg)
