@@ -39,6 +39,7 @@ def main() -> None:
             "llama_cpp",
             "mlx",
             "llama_server",
+            "dwarfstar",
             "mlx_vlm_server",
             "diffusers_image",
             "mflux_image",

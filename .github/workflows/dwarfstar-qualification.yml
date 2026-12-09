@@ -1,0 +1,38 @@
+name: DwarfStar candidate qualification
+on:
+  pull_request:
+    paths:
+      - src/local_llm_server/dwarfstar_backend.py
+      - tests/test_dwarfstar_backend.py
+      - scripts/build_dwarfstar_candidate.sh
+      - .github/workflows/dwarfstar-qualification.yml
+permissions:
+  contents: read
+jobs:
+  adapter:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install uv==0.8.13
+      - run: uv sync --frozen --extra dev
+      - run: uv run --no-sync pytest tests/test_dwarfstar_backend.py tests/test_engine_llama_server.py tests/test_runtime_resource_admission.py -q --tb=short
+  upstream:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: antirez/ds4
+          ref: 807d81acad0eef16bf07fd2b15bc2c502b68e5e3
+          path: dwarfstar-upstream
+          persist-credentials: false
+      - run: bash scripts/build_dwarfstar_candidate.sh "$PWD/dwarfstar-upstream"
