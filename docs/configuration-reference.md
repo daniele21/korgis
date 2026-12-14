@@ -47,7 +47,7 @@ The public `/v1/runtime/identity` endpoint exposes only a safe allowlisted effec
 
 Boolean environment variables accept common truthy values such as `1`, `true`, `yes` and `on` case-insensitively.
 
-## Host memory safety (macOS)
+## Host memory safety (macOS and opt-in Linux)
 
 On macOS, Korgis enables a live host-memory admission guard by default, even if
 no configured resource budget is supplied. Each new managed runtime load checks
@@ -64,8 +64,10 @@ Set `LOCAL_LLM_HOST_MEMORY_GUARD=0` to explicitly disable this guard, or
 `LOCAL_LLM_HOST_MEMORY_GUARD=1` to force it on. Explicit configured limits
 (`LOCAL_LLM_MEMORY_LIMIT_GIB` / `LOCAL_LLM_MEMORY_HEADROOM_GIB`) remain
 separate and are enforced alongside host admission. On other platforms the
-host guard is off by default; setting it on currently uses the macOS observer
-and will reject when unavailable, rather than fabricating memory measurements.
+host guard is off by default. On Linux, explicitly enabling it uses measured
+`/proc/meminfo` host memory and the existing conservative admission policy.
+On unsupported platforms it rejects when observation is unavailable. See the
+[DGX Spark GB10 qualification guide](dgx-spark.md) for the opt-in CUDA pilot.
 
 This is a conservative best-effort **admission guard**, not a hard OS memory
 quota or validated native peak predictor. `vm_stat` provides an approximation
