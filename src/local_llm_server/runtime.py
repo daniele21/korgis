@@ -38,6 +38,7 @@ _BACKEND_CONFIG_CAPABILITIES: dict[str, tuple[str, ...]] = {
         "timeout", "offload_kqv", "flash_attn", "use_mmap",
     ),
     "llama_server": ("ctx_size", "timeout", "max_concurrent_requests"),
+    "vllm_external": ("timeout", "max_concurrent_requests"),
     "mlx": ("max_kv_size",),
     "mlx_vlm_server": ("timeout", "max_concurrent_requests", "max_kv_size"),
     "mflux_image": (
@@ -161,6 +162,9 @@ class ModelRuntime:
                 result["chunks_per_second"] = result["output_chunks"] / elapsed
         result["key"] = self.key
         result["backend"] = getattr(self.engine, "backend", self.cfg.get("backend", "unknown"))
+        if self.cfg.get("backend") == "vllm_external":
+            result["execution_isolation"] = "external_http"
+            result["lifecycle_ownership"] = "external"
         result["loaded_at"] = self.loaded_at
         result["state"] = self.state.value
         result["active_requests"] = self.active_requests
@@ -254,6 +258,7 @@ class ModelRuntimeManager:
         self._condition = threading.Condition(self._manager_lock)
         self._resource_manager = resource_manager
         self._reservation_counter = 0
+        self._external_only = False
         self.default_model = default_model
 
     @property
@@ -265,10 +270,25 @@ class ModelRuntimeManager:
         with self._manager_lock:
             return len(self._pending_cleanup)
 
+    def _check_external_boundary(self, cfg: dict[str, Any], *, loading: bool) -> None:
+        """Keep externally owned GPU memory out of the managed resident ledger."""
+        external = cfg.get("backend") == "vllm_external"
+        if self._external_only and not external:
+            raise ValueError("External-only server cannot load managed runtimes; restart first")
+        if not external:
+            return
+        if self._runtimes or self._pending_cleanup or (loading and self._loading):
+            raise ValueError("vLLM preview requires an exclusive single external attachment")
+        if self._resource_manager is not None and self._resource_manager.budget.limit_bytes is not None:
+            raise ValueError("Managed memory budget cannot account for external vLLM; use a dedicated attachment server")
+        # Latch until this manager is discarded, including after detachment.
+        self._external_only = True
+
     def add(self, cfg: dict[str, Any], engine: Any, *, key: str | None = None) -> ModelRuntime:
         runtime_key = str(key or cfg["model"])
         model_id = str(cfg["model_id"])
         with self._manager_lock:
+            self._check_external_boundary(cfg, loading=False)
             for alias in {runtime_key, model_id}:
                 existing_alias = self._aliases.get(alias)
                 if existing_alias is not None:
@@ -300,6 +320,7 @@ class ModelRuntimeManager:
             if model in self._loading:
                 raise RuntimeError(f"Model '{model}' is already loading.")
             cfg = build_config(model=model, **explicit)
+            self._check_external_boundary(cfg, loading=True)
             self._assign_private_port(cfg)
             field_name = self._PORT_FIELDS.get(str(cfg.get("backend")))
             reserved_port = int(cfg[field_name]) if field_name else None
@@ -383,6 +404,8 @@ class ModelRuntimeManager:
 
         current = self.resolve(model)
         with self._manager_lock:
+            if current.cfg.get("backend") == "vllm_external":
+                raise ValueError("External vLLM cannot be reloaded; detach and reattach explicitly")
             if self._runtimes.get(current.key) is not current:
                 raise LookupError(f"Model '{model}' is no longer loaded.")
             if current.state is not RuntimeState.READY:
@@ -396,6 +419,8 @@ class ModelRuntimeManager:
         new_engine = None
         try:
             cfg = build_config(model=current.key, **explicit)
+            if cfg.get("backend") == "vllm_external":
+                raise ValueError("Cannot reload a managed runtime as external vLLM")
             with self._manager_lock:
                 self._assign_private_port(cfg)
                 field_name = self._PORT_FIELDS.get(str(cfg.get("backend")))
@@ -640,6 +665,12 @@ class ModelRuntimeManager:
         )
 
     def _reserve_runtime_load(self, runtime_key: str, cfg: dict[str, Any]) -> str | None:
+        if cfg.get("backend") == "vllm_external":
+            cfg["resource_admission"] = {
+                "decision": "unknown", "estimate_bytes": None,
+                "reason": "external vLLM owns model memory; attachment does not allocate or reclaim weights",
+            }
+            return None
         estimate = estimated_runtime_load_bytes(cfg)
         manager = self._resource_manager
         if manager is not None and manager.host_protection_enabled and estimate is None:
