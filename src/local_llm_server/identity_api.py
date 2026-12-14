@@ -16,6 +16,7 @@ from .artifact_verification import verified_receipt_for_config
 from .runtime_evidence import attached_runtime_identity
 from .runtime_identity import (
     BackendIdentity,
+    HardwareProfile,
     local_hardware_profile,
     resolved_config_digest,
     resolved_config_payload,
@@ -64,9 +65,10 @@ def _runtime_identity_payload(runtime: Any) -> dict[str, object]:
             implementation=runtime.engine.__class__.__name__,
         )
 
-    snapshot = attached_runtime_identity(runtime)
-    sha256 = _valid_sha256_text(cfg.get("artifact_sha256"))
-    if sha256 is None:
+    external = cfg.get("backend") == "vllm_external"
+    snapshot = None if external else attached_runtime_identity(runtime)
+    sha256 = None if external else _valid_sha256_text(cfg.get("artifact_sha256"))
+    if sha256 is None and not external:
         # The canonical runtime-identity capture also accepts a locally verified
         # artifact receipt. Public identity must report that same strong source,
         # not claim an unverified model beside a verified runtime fingerprint.
@@ -78,13 +80,17 @@ def _runtime_identity_payload(runtime: Any) -> dict[str, object]:
             # A previously attached runtime fingerprint is not evidence that
             # a receipt still matches the current artifact file.
             snapshot = None
-    revision = _optional_text(cfg.get("artifact_revision"))
+    revision = None if external else _optional_text(cfg.get("artifact_revision"))
     quantization = _optional_text(cfg.get("quantization"))
     total_memory_bytes = _positive_int_or_none(cfg.get("hardware_total_memory_bytes"))
     accelerator = _optional_text(cfg.get("hardware_accelerator"))
-    hardware = local_hardware_profile(
-        total_memory_bytes=total_memory_bytes,
-        accelerator=accelerator,
+    hardware = (
+        HardwareProfile(system="unknown", machine="unknown", processor=None, logical_cpus=None,
+                        extra={"execution_scope": "external_unverified"})
+        if external else local_hardware_profile(
+            total_memory_bytes=total_memory_bytes,
+            accelerator=accelerator,
+        )
     )
 
     artifact_key: object | None = None
