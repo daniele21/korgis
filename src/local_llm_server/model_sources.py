@@ -312,6 +312,9 @@ def resolve_registry_model(
 ) -> ResolvedModel:
     """Resolve a registry entry locally without downloading or contacting the network."""
     resolved_backend = str(backend or entry.get("backend") or "llama_cpp")
+    if resolved_backend == "vllm_external":
+        # External serving owns weights. No local cache lookup or download claim.
+        return ResolvedModel(str(entry.get("model_id") or key), None, "unresolved", False)
     multimodal = bool(entry.get("multimodal", False))
     params = entry.get("params")
     expected_quantization_bits = (

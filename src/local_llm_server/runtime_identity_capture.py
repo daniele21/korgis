@@ -40,6 +40,8 @@ def capture_verified_runtime_identity(
 ) -> RuntimeIdentitySnapshot | None:
     """Attach identity once when artifact + backend evidence is strong enough."""
     cfg: Mapping[str, Any] = getattr(runtime, "cfg", {})
+    if cfg.get("backend") == "vllm_external":
+        return None  # The attached endpoint does not attest its weights or host.
     logical_id = str(cfg.get("model_id") or cfg.get("model") or runtime.key)
     sha256, size_bytes = _verified_artifact_evidence(
         cfg,
@@ -84,6 +86,8 @@ def resolve_backend_identity(runtime: Any) -> BackendIdentity | None:
     cfg: Mapping[str, Any] = getattr(runtime, "cfg", {})
     backend_name = str(cfg.get("backend") or getattr(runtime.engine, "backend", "unknown"))
     implementation = runtime.engine.__class__.__name__
+    if backend_name == "vllm_external":
+        return BackendIdentity(name=backend_name, version=getattr(runtime.engine, "backend_version", None), implementation=implementation)
     package_name = _BACKEND_PACKAGES.get(backend_name)
     if package_name is not None:
         resolved = backend_identity(

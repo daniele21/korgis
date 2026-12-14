@@ -1373,7 +1373,8 @@ def chat_completions(request: Request, req: ChatCompletionRequest):
     # Only greedy requests are cached: sampled responses are intentionally fresh.
     response_cache: InferenceResponseCache = app_state.inference_response_cache
     cache_key: str | None = None
-    if response_cache.enabled and kwargs["temperature"] == 0.0:
+    if (response_cache.enabled and kwargs["temperature"] == 0.0
+            and runtime.cfg.get("backend") != "vllm_external"):
         cache_key = _inference_cache_key(runtime, kwargs)
         cached_response, cache_age = response_cache.get(cache_key)
         if cached_response is not None:

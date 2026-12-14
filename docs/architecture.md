@@ -101,6 +101,8 @@ Automatic pressure-triggered eviction remains disabled. The accepted representat
 
 `engine.py` and worker adapters translate the backend-neutral request into specialist runtime calls. Current backend families include llama.cpp/`llama-cpp-python`, MLX text, managed `llama-server`, MLX VLM and explicit transcription runtimes.
 
+The experimental `vllm_external` adapter attaches to one explicit loopback HTTP endpoint rather than starting a model. Its dedicated manager cannot mix managed and external runtimes, cannot claim an external memory budget, and detaches without stopping the service. External identity is partial; upstream hardware and checkpoint remain unverified. See [vLLM preview](vllm-external.md).
+
 Backend-specific model objects, caches, chat templates and invocation details belong behind adapters. Public capability and output semantics must not depend on a caller knowing backend internals.
 
 Managed `llama-server` is selected explicitly or discovered under the attributable llama.cpp feature-floor contract. A positive build+commit identity may be reused for the exact same executable within one owning process, keyed by filesystem identity; replacement or upgrade of the executable invalidates that proof and requires revalidation. Failed or unattributable version probes are never cached as positive evidence. This avoids treating repeated native version initialization as part of every resident-model construction while preserving fail-closed binary attribution.

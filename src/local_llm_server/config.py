@@ -41,6 +41,8 @@ _FALLBACKS: dict[str, Any] = {
     "default_min_p": 0.0,
     "default_repeat_penalty": 1.0,
     "backend": "llama_cpp",
+    "vllm_base_url": None,
+    "vllm_model_id": None,
     "mmproj_path": None,
     "llama_server_port": 8091,
     "llama_server_bin": None,
@@ -110,6 +112,8 @@ _ENV_MAP: dict[str, str] = {
     "show_thinking": "LOCAL_LLM_SHOW_THINKING",
     "verbose": "LOCAL_LLM_VERBOSE",
     "backend": "LOCAL_LLM_BACKEND",
+    "vllm_base_url": "LOCAL_LLM_VLLM_BASE_URL",
+    "vllm_model_id": "LOCAL_LLM_VLLM_MODEL_ID",
     "llama_server_port": "LOCAL_LLM_SERVER_PORT",
     "llama_server_bin": "LOCAL_LLM_SERVER_BIN",
     "llama_server_min_build": "LOCAL_LLM_SERVER_MIN_BUILD",
@@ -299,6 +303,16 @@ def build_config(
     cfg["download_url"] = download_url
     cfg["models_dir"] = models_dir
     cfg["backend"] = backend
+    if backend == "vllm_external":
+        from .vllm_external import validate_endpoint
+
+        if entry.get("backend") != backend or model_path is not None:
+            raise ValueError("vLLM attachment requires an explicit external registry entry, not model_path")
+        if cfg["host"] != "127.0.0.1":
+            raise ValueError("vLLM attachment requires a loopback Korgis listener")
+        cfg["vllm_base_url"] = validate_endpoint(cfg["vllm_base_url"], public_port=int(cfg["port"]))
+        cfg["no_download"] = True
+        cfg["trust_remote_code"] = False
     if cfg["llama_server_moe_stream_cache_gib"] is not None and backend != "llama_server":
         raise ValueError("MoE expert streaming requires the llama_server backend")
     if (cfg["llama_server_moe_stream_io_threads"] is not None

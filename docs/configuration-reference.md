@@ -106,6 +106,10 @@ These defaults may be supplied through registry parameters or environment variab
 
 Request-level OpenAI-compatible generation values can still override applicable defaults for an individual inference request.
 
+## External vLLM preview
+
+An explicit registry entry with backend `vllm_external` can attach to one externally owned text model. `vllm_base_url` / `LOCAL_LLM_VLLM_BASE_URL` must identify a distinct numeric loopback port with suffix `/v1`. Optional `vllm_model_id` / `LOCAL_LLM_VLLM_MODEL_ID` overrides the upstream served alias; optional `LOCAL_LLM_VLLM_API_KEY` is read from the process environment only. The [vLLM preview guide](vllm-external.md) owns setup, ownership and qualification limits.
+
 ## Managed backend settings
 
 | Key | CLI | Environment | Fallback |
