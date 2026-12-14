@@ -75,6 +75,53 @@ For remote clients use an authenticated SSH tunnel, keeping the inference server
 ssh -N -L 1235:127.0.0.1:1235 user@spark
 ```
 
+## Optional device telemetry
+
+Set `LOCAL_LLM_GB10_TELEMETRY=1` before starting Korgis. The existing
+resource observation API includes an additive `accelerator_observation`
+object with GPU and memory-controller utilization, GPU temperature,
+reported power draw and SM/memory clock readings. Each reading declares
+its source and unit, and unsupported or invalid readings remain null.
+The combined nvidia-smi query has a two-second command timeout; if it
+fails, all its measurements are unavailable. Sampling is synchronous,
+on demand, and may add overhead; do not enable it for a latency baseline
+without separately measuring that overhead. Host memory and swap remain
+separate /proc observations. NVIDIA documents that
+[GPU memory totals can be unavailable on Spark](https://docs.nvidia.com/dgx/dgx-spark/known-issues.html).
+Device-wide power is the reported NVIDIA sensor value, not measured AC
+wall power or per-process energy. These are point samples, not peaks or
+time-integrated energy. No thermal throttling or admission policy changes.
+The external vLLM attachment cannot attribute these readings to its model.
+
+## Stage the large-model artifacts before inference
+
+The metadata-only script `scripts/gb10_model_manifest.py` has seven
+candidate configurations, deliberately outside the runnable registry.
+
+```bash
+python3 scripts/gb10_model_manifest.py list
+# Replace REV with a reviewed full immutable Hugging Face commit.
+REV=REVIEWED_40_CHARACTER_COMMIT
+uv run --frozen python scripts/gb10_model_manifest.py lock qwen4-q4 \
+  --revision "$REV" > qwen4-weights.json
+# After independently downloading exactly those files at that revision:
+python3 scripts/gb10_model_manifest.py verify qwen4-weights.json \
+  /absolute/path/to/model-repository-root
+```
+
+The lock step requests only Hub metadata; it never downloads or starts a
+model. It fails on missing sizes/digests or incomplete GGUF shard numbering.
+Verification reads each local weight and checks the exact byte count and
+SHA-256. A successful result covers selected weights only, not Safetensors
+index completeness, tokenizer, config, remote code or full snapshot
+identity. A reviewed snapshot and actual engine qualification remain
+necessary; neither command authorizes loading. Keep the manifest in local
+evidence and review it against the immutable upstream revision before use.
+The current candidate sources are NVIDIA Qwen3.8 NVFP4, OpenAI GPT-OSS 120B
+and its separate ggml-org GGUF, NVIDIA Nemotron Super NVFP4, Unsloth
+Qwen4, DeepSeek V4 Flash 0731 and GLM-5.3 Flash. The last two are extreme
+quantization research candidates; memory admission may refuse them.
+
 ## Acceptance and scaling
 
 1. Record OS, architecture, observed RAM, driver, exact Korgis revision, llama-server version and binary digest, verified GGUF identity.
