@@ -218,7 +218,7 @@ def resource_observation_payload(
             }
         )
 
-    return {
+    payload = {
         "schema_version": "1",
         "captured_at_utc": utc_now().isoformat(),
         "captured_at_monotonic": float(clock()),
@@ -229,6 +229,12 @@ def resource_observation_payload(
             "server_process_rss_bytes": _value_payload(system.process_rss_bytes),
             "accelerator_memory_bytes": _value_payload(system.accelerator_memory_bytes),
             "thermal_pressure": _value_payload(system.thermal_pressure),
+            "swap_used_bytes": _value_payload(system.swap_used_bytes),
         },
         "runtimes": runtimes,
     }
+    if os.environ.get("LOCAL_LLM_GB10_TELEMETRY") == "1":
+        from .gb10_telemetry import sample_gb10
+
+        payload["accelerator_observation"] = sample_gb10()
+    return payload
