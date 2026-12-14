@@ -36,6 +36,7 @@ _SUPPORTED_BACKENDS = {
     "gguf",
     "mlx",
     "llama_server",
+    "vllm_external",
     "mlx_vlm_server",
     "diffusers_image",
     "mflux_image",
@@ -195,6 +196,19 @@ def validate_registry(registry: dict[str, Any]) -> None:
                 value = params[field_name]
                 if not isinstance(value, int) or isinstance(value, bool) or value < 1:
                     errors.append(f"{label}.params.{field_name} must be a positive integer")
+
+        if backend == "vllm_external":
+            if entry.get("backend") != backend or not entry.get("model_id"):
+                errors.append(f"{label} requires explicit vllm_external backend and model_id")
+            if any(field in entry for field in ("path", "filename", "url", "sha256", "artifacts", "lmstudio_path", "mmproj_filename", "size_gb")):
+                errors.append(f"{label} external model must not declare Korgis-owned artifacts")
+            if entry.get("modalities", ["text"]) != ["text"] or entry.get("multimodal", False):
+                errors.append(f"{label} external vLLM preview is text-only")
+            if not all(field in entry for field in ("tasks", "features", "input_modalities", "output_modalities")):
+                errors.append(f"{label} external vLLM requires explicit capabilities")
+            elif (not set(entry["tasks"]).issubset({"chat", "structured_generation"})
+                  or entry["input_modalities"] != ["text"] or entry["output_modalities"] != ["text"]):
+                errors.append(f"{label} external vLLM supports only text chat and structured generation")
 
         thinking_mode = entry.get("thinking_mode", "none")
         if thinking_mode not in {"none", "switchable", "always"}:
