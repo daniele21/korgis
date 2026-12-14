@@ -31,7 +31,7 @@ export LOCAL_LLM_DGX_SPARK=1
 export LOCAL_LLM_HOST_MEMORY_GUARD=1
 export LOCAL_LLM_SERVER_BIN=/absolute/path/to/llama-server
 uv run --frozen local-llm download qwen3.5-4b-q4km
-uv run --frozen local-llm verify-artifact --model qwen3.5-4b-q4km
+uv run --frozen local-llm verify-artifact qwen3.5-4b-q4km
 uv run --frozen local-llm serve --model qwen3.5-4b-q4km \
   --backend llama_server --host 127.0.0.1 --port 1235 \
   --ctx-size 8192 --n-gpu-layers -1 --max-concurrent-requests 1 --no-download
