@@ -205,6 +205,10 @@ That makes lifecycle and resource ownership explicit instead of hiding them behi
 
 Korgis also keeps evidence honest: measured, estimated, configured and unavailable values are not collapsed into the same claim.
 
+## Experimental NVIDIA DGX Spark support
+
+An opt-in Linux ARM64 / GB10 qualification path reuses the managed CUDA llama-server backend and shared host memory admission. See the [DGX Spark guide](docs/dgx-spark.md). This is a candidate, not a validated hardware-support or performance claim.
+
 ## Security defaults
 
 The default boundary is local and conservative:
