@@ -135,6 +135,8 @@ def download_model(model: str) -> None:
     if entry is None:
         raise ValueError(f"Model '{model}' not found in registry. Run 'local-llm models' to list available models.")
     backend = str(entry.get("backend") or "llama_cpp")
+    if backend == "vllm_external":
+        raise ValueError("External vLLM owns model downloads; Korgis cannot download this entry")
     resolved = resolve_registry_model(model, entry, models_dir, backend=backend)
     if backend == "stable_diffusion_cpp_image":
         artifacts = resolved.artifacts or {}
