@@ -9,6 +9,26 @@ Use the NVIDIA [llama.cpp Spark playbook](https://build.nvidia.com/spark/llama-c
 
 Install Korgis using the normal locked development setup in the root README. Linux ARM64 installation of the pinned llama-cpp-python dependency and all CLI dependencies still needs a real-host qualification. The managed llama-server path is the first target; MLX and Metal paths are not part of this pilot.
 
+## Repeatable setup helper
+
+With a clean, operator-provisioned llama.cpp checkout at a reviewed exact commit,
+and the DGX OS CUDA toolkit, CMake, Git and uv available:
+
+```bash
+bash scripts/setup_dgx_spark.sh /absolute/path/to/llama.cpp \
+  "$(git -C /absolute/path/to/llama.cpp rev-parse HEAD)" \
+  "$HOME/builds/llama-gb10-candidate"
+```
+
+Review the upstream commit before invoking this command. The new build directory
+must not already exist, and its parent must exist. The script runs locked Korgis
+setup, builds only llama-server and llama-bench with the GB10 CUDA target,
+records the source revision, hashes both binaries, and runs read-only hardware
+preflight. It does not install system packages, change drivers, start a service,
+download model weights, or authorize a model load. Failed build directories are
+retained for diagnosis; choose a fresh directory for a new build.
+ARM64 installation/build and CUDA execution remain unqualified until real-host evidence.
+
 ## Preflight (no model load)
 
 From the repository root:
