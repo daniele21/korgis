@@ -277,7 +277,8 @@ class ModelRuntimeManager:
             raise ValueError("External-only server cannot load managed runtimes; restart first")
         if not external:
             return
-        if self._runtimes or self._pending_cleanup or (loading and self._loading):
+        pending = self._loading if loading else self._loading - {str(cfg.get("model"))}
+        if self._runtimes or self._pending_cleanup or pending:
             raise ValueError("vLLM preview requires an exclusive single external attachment")
         if self._resource_manager is not None and self._resource_manager.budget.limit_bytes is not None:
             raise ValueError("Managed memory budget cannot account for external vLLM; use a dedicated attachment server")
