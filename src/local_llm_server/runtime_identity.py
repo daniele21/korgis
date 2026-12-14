@@ -177,6 +177,19 @@ def local_hardware_profile(
     extra: Mapping[str, str | int | float | bool] | None = None,
 ) -> HardwareProfile:
     """Build a hostname-free hardware profile from stable local characteristics."""
+    if os.environ.get("LOCAL_LLM_DGX_SPARK") == "1":
+        from .dgx_spark import probe_gb10
+        from .resources import StandardLibraryResourceObserver
+
+        observed = probe_gb10()
+        if observed is not None:
+            snapshot = StandardLibraryResourceObserver().snapshot()
+            if total_memory_bytes is None:
+                value = snapshot.total_memory_bytes.value
+                total_memory_bytes = value if isinstance(value, int) else None
+            accelerator = observed["accelerator"]
+            extra = {**(extra or {}), "driver_version": observed["driver_version"],
+                     "memory_architecture": observed["memory_architecture"]}
     return HardwareProfile(
         system=platform.system().lower() or "unknown",
         machine=platform.machine().lower() or "unknown",

@@ -70,7 +70,7 @@ class ResourcePolicySettings:
 def build_resource_manager(
     settings: ResourcePolicySettings,
 ) -> ResourceManager | None:
-    """Enforce configured memory and default live host admission on macOS."""
+    """Enforce configured memory and opt-in Linux/default macOS host admission."""
     use_host_guard = settings.host_memory_guard_enabled
     if use_host_guard is None:
         use_host_guard = platform.system() == "Darwin"
@@ -78,8 +78,12 @@ def build_resource_manager(
         return None
     observer = None
     if use_host_guard:
-        from .resources_macos import MacOSResourceObserver
-        observer = MacOSResourceObserver()
+        if platform.system() == "Linux":
+            from .resources import StandardLibraryResourceObserver
+            observer = StandardLibraryResourceObserver()
+        else:
+            from .resources_macos import MacOSResourceObserver
+            observer = MacOSResourceObserver()
     return ResourceManager(settings.budget, host_observer=observer)
 
 
