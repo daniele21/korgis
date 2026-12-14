@@ -582,6 +582,11 @@ def load_llm(cfg: dict[str, Any]) -> Any:
     if backend == "mlx_vlm_server":
         return MLXVLMServerEngine(cfg)
 
+    if backend == "vllm_external":
+        from .vllm_external import VLLMExternalEngine
+
+        return VLLMExternalEngine(cfg)
+
     if backend == "diffusers_image":
         from .image_generation_engine import DiffusersImageEngine
 
