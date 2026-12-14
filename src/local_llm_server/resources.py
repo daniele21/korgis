@@ -105,13 +105,20 @@ class StandardLibraryResourceObserver:
         total = ResourceValue.unavailable("bytes")
         available = ResourceValue.unavailable("bytes")
         rss = _read_process_rss()
+        swap = ResourceValue.unavailable("bytes")
 
         if platform.system().lower() == "linux":
             meminfo = _read_linux_meminfo(Path("/proc/meminfo"))
-            if "MemTotal" in meminfo:
-                total = ResourceValue(meminfo["MemTotal"] * 1024, ResourceValueSource.MEASURED, "bytes")
-            if "MemAvailable" in meminfo:
-                available = ResourceValue(meminfo["MemAvailable"] * 1024, ResourceValueSource.MEASURED, "bytes")
+            total_kib = meminfo.get("MemTotal", 0)
+            available_kib = meminfo.get("MemAvailable", -1)
+            if total_kib > 0:
+                total = ResourceValue(total_kib * 1024, ResourceValueSource.MEASURED, "bytes")
+            if 0 <= available_kib <= total_kib and total_kib > 0:
+                available = ResourceValue(available_kib * 1024, ResourceValueSource.MEASURED, "bytes")
+            swap_total = meminfo.get("SwapTotal", -1)
+            swap_free = meminfo.get("SwapFree", -1)
+            if 0 <= swap_free <= swap_total:
+                swap = ResourceValue((swap_total - swap_free) * 1024, ResourceValueSource.MEASURED, "bytes")
 
         return SystemResourceSnapshot(
             captured_at_monotonic=self._clock(),
@@ -119,6 +126,7 @@ class StandardLibraryResourceObserver:
             total_memory_bytes=total,
             available_memory_bytes=available,
             process_rss_bytes=rss,
+            swap_used_bytes=swap,
         )
 
 
