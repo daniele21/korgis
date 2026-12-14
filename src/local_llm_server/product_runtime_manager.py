@@ -153,6 +153,7 @@ class ProductRuntimeManager(ModelRuntimeManager):
                     ),
                     "evictable": (
                         runtime.key not in pinned
+                        and runtime.cfg.get("backend") != "vllm_external"
                         and runtime.state is RuntimeState.READY
                         and runtime.active_requests == 0
                     ),
