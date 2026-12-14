@@ -206,7 +206,8 @@ def validate_registry(registry: dict[str, Any]) -> None:
                 errors.append(f"{label} external vLLM preview is text-only")
             if not all(field in entry for field in ("tasks", "features", "input_modalities", "output_modalities")):
                 errors.append(f"{label} external vLLM requires explicit capabilities")
-            elif (not set(entry["tasks"]).issubset({"chat", "structured_generation"})
+            elif (not isinstance(entry["tasks"], list)
+                  or any(task not in ("chat", "structured_generation") for task in entry["tasks"])
                   or entry["input_modalities"] != ["text"] or entry["output_modalities"] != ["text"]):
                 errors.append(f"{label} external vLLM supports only text chat and structured generation")
 
