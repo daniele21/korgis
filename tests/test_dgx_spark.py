@@ -76,3 +76,23 @@ def test_invalid_linux_memory_is_unavailable(monkeypatch):
     assert snapshot.available_memory_bytes.value is None
     assert snapshot.swap_used_bytes.value is None
     assert snapshot.accelerator_memory_bytes.value is None
+
+
+def test_opt_in_runtime_identity_uses_observed_gb10(monkeypatch):
+    from local_llm_server.runtime_identity import local_hardware_profile
+
+    linux_arm(monkeypatch)
+    monkeypatch.setenv("LOCAL_LLM_DGX_SPARK", "1")
+    monkeypatch.setattr(dgx_spark, "probe_gb10", lambda: {
+        "accelerator": "nvidia-gb10", "driver_version": "580.95.05",
+        "memory_architecture": "unified",
+    })
+    monkeypatch.setattr(resources, "_read_linux_meminfo", lambda _: {
+        "MemTotal": 128 * 1024**2, "MemAvailable": 100 * 1024**2,
+    })
+    hardware = local_hardware_profile()
+    assert hardware.accelerator == "nvidia-gb10"
+    assert hardware.total_memory_bytes == 128 * 1024**3
+    assert hardware.extra["memory_architecture"] == "unified"
+    monkeypatch.setattr(dgx_spark, "probe_gb10", lambda: None)
+    assert local_hardware_profile().accelerator is None
