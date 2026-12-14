@@ -205,6 +205,10 @@ That makes lifecycle and resource ownership explicit instead of hiding them behi
 
 Korgis also keeps evidence honest: measured, estimated, configured and unavailable values are not collapsed into the same claim.
 
+## Experimental external vLLM
+
+A dedicated loopback vLLM attachment is available for text inference without installing vLLM inside Korgis. See [the vLLM preview guide](docs/vllm-external.md) for registry configuration and limits. It does not own model weights, containers or GPU memory.
+
 ## Security defaults
 
 The default boundary is local and conservative:
