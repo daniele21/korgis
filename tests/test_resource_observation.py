@@ -114,3 +114,17 @@ def test_storage_observation_failure_is_unavailable_not_fake_zero(monkeypatch, t
     observed = resource_observation.model_storage_volume_available_bytes(source)
     assert observed == {"value": None, "source": "unavailable"}
     assert str(source) not in repr(observed)
+
+
+def test_gb10_telemetry_explicit_opt_in(monkeypatch):
+    from local_llm_server import gb10_telemetry
+
+    monkeypatch.delenv("LOCAL_LLM_GB10_TELEMETRY", raising=False)
+    assert "accelerator_observation" not in resource_observation.resource_observation_payload(
+        _Manager(), observer=_Observer()
+    )
+    monkeypatch.setenv("LOCAL_LLM_GB10_TELEMETRY", "1")
+    monkeypatch.setattr(gb10_telemetry, "sample_gb10", lambda: {"device": "nvidia-gb10"})
+    result = resource_observation.resource_observation_payload(_Manager(), observer=_Observer())
+    assert result["accelerator_observation"] == {"device": "nvidia-gb10"}
+    assert result["system"]["swap_used_bytes"]["value"] is None
