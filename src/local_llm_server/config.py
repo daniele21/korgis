@@ -16,6 +16,7 @@ from typing import Any
 
 from .model_sources import resolve_registry_model
 from .registry import load_registry
+from .reasoning_controls import validate_reasoning_controls
 
 _FALLBACKS: dict[str, Any] = {
     "host": "127.0.0.1",
@@ -333,6 +334,10 @@ def build_config(
         if explicit.get("enable_thinking") is False:
             raise ValueError(f"Thinking cannot be disabled for model '{model}'.")
         cfg["enable_thinking"] = True
+
+    cfg["reasoning_controls"] = validate_reasoning_controls(
+        entry.get("reasoning_controls"), backend=backend, thinking_mode=cfg["thinking_mode"]
+    )
 
     resolved_source = resolve_registry_model(
         str(model),

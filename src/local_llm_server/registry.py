@@ -29,6 +29,7 @@ from typing import Any
 import yaml
 
 from .capability_catalog import validate_registry_capability_entry
+from .reasoning_controls import validate_reasoning_controls
 
 _BUILTIN_REGISTRY = Path(__file__).parent / "models_registry.yaml"
 _SUPPORTED_BACKENDS = {
@@ -201,6 +202,11 @@ def validate_registry(registry: dict[str, Any]) -> None:
             errors.append(
                 f"{label}.thinking_mode must be 'none', 'switchable', or 'always'"
             )
+
+        try:
+            validate_reasoning_controls(entry.get("reasoning_controls"), backend=backend, thinking_mode=thinking_mode)
+        except ValueError as exc:
+            errors.append(f"{label}: {exc}")
 
         modalities = entry.get("modalities", ["text"])
         if not isinstance(modalities, list) or not modalities:

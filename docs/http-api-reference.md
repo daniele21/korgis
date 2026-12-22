@@ -261,3 +261,20 @@ configured, the transient envelope remains unknown and execution is not presente
 measured or derived memory requirement.
 
 Image editing and RGBA-specific public contracts are not part of this first slice.
+
+### Request-level reasoning controls
+
+For a registry-declared, supported llama-server runtime, chat completions accept
+`reasoning_effort` (a model-specific level) and `reasoning_budget` (non-negative
+integer reasoning tokens, independent of the total `max_tokens`). Unsupported
+levels, backends, parser budgets and controls on a thinking-disabled request
+return an error rather than being ignored.
+
+Declare `reasoning_controls` at the model-entry level with `effort_levels`,
+`effort_template_key` (`reasoning_effort` or `reasoning_strength`) and
+`budget_supported`. Only enable budget support for a model/parser that supplies
+working reasoning start/end delimiters on the validated backend. Build b13501
+or newer is required. `GET /health` advertises the configured controls of the
+active runtime. This declaration is not measured proof of token enforcement;
+validate that separately against the real model. In particular, Muse Glimmer's
+specialized b13501 parser does not populate the budget delimiters.

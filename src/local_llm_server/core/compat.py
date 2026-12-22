@@ -42,7 +42,16 @@ def chat_payload_to_inference_request(payload: Mapping[str, Any]) -> InferenceRe
     elif stop is not None:
         stop = str(stop)
 
+    effort = payload.get("reasoning_effort")
+    budget = payload.get("reasoning_budget")
+    if effort is not None and (not isinstance(effort, str) or not effort):
+        raise ValueError("reasoning_effort must be a non-empty string")
+    if budget is not None and (type(budget) is not int or budget < 0):
+        raise ValueError("reasoning_budget must be a non-negative integer")
+
     generation = GenerationOptions(
+        reasoning_effort=effort,
+        reasoning_budget=budget,
         max_tokens=_optional_int(payload.get("max_tokens") or payload.get("max_output_tokens")),
         temperature=_optional_float(payload.get("temperature")),
         top_p=_optional_float(payload.get("top_p")),
