@@ -313,6 +313,9 @@ class LlamaServerEngine:
             )
 
         self.binary, self.compatibility = resolve_llama_server_binary(cfg)
+        if cfg.get("runtime_recipe") is not None:
+            from .runtime_provisioning import _digest
+            cfg["runtime_binary_sha256"] = _digest(self.binary)
         self.backend_version = self.compatibility.backend_version
         self.backend_compatibility_profile = self.compatibility.profile
         self._start()

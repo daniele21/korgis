@@ -106,6 +106,30 @@ Request-level OpenAI-compatible generation values can still override applicable 
 
 Paths and executable locations are private deployment details and are intentionally excluded from the public execution-identity response.
 
+## Managed specialist runtime recipes
+
+A model-level `runtime_recipe` selects an allowlisted, code-owned recipe rather than executable
+commands from a registry. Currently `loyal-metal-v1` is limited to `loyal-6gb` and
+`loyal-6gb-thinking` on Apple Silicon macOS. These profiles require the dedicated
+binary: no global `LOCAL_LLM_SERVER_BIN`, stock autodiscovery, backend override,
+or unvalidated runtime fallback is permitted. Other registry entries retain the normal precedence.
+
+Use `local-llm runtime prepare loyal-6gb` explicitly to provision it, and
+`local-llm runtime status loyal-6gb` to validate the local receipt without network I/O.
+The recipe checks the publisher patch SHA-256 against its pinned Hugging Face revision
+and checks out the pinned upstream commit with Metal TQ1_0 support. If the patch does
+not apply exactly, provisioning stops without publishing a runtime. The build is staged,
+bounded, serialized per recipe and published only after executable/version verification.
+The cache lives in `~/.local-llm/runtimes/` and is keyed by the full recipe fingerprint.
+A corrupt existing receipt is never silently overwritten; investigate the isolated cache
+before removing it and preparing again. Serving performs no runtime provisioning, even
+without `--no-download`. The actual binary SHA-256 and recipe identify managed runs
+in the path-free effective runtime fingerprint.
+
+The GGUF continues to live in the regular model store, including LM Studio; only the
+runtime is cached here. A successful preparation is not evidence that the actual model
+loads correctly or meets any performance target.
+
 ## Security-sensitive settings
 
 | Key | Environment | Fallback | Rule |

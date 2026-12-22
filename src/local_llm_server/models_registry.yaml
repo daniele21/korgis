@@ -479,4 +479,50 @@ models:
   #   lmstudio_path: "bartowski/mistralai_Voxtral-Mini-3B-2507-GGUF"
   #   tags: [multimodal, audio, small, 3b]
 
+  loyal-6gb:
+    model_id: LoyalAI/loyal-6gb
+    filename: loyal-6gb.gguf
+    lmstudio_path: LoyalAI/loyal-6gb
+    path: "~/.lmstudio/models/LoyalAI/loyal-6gb/loyal-6gb.gguf"
+    quantization: TQ1_0
+    sha256: "fd6c4ab8bad7bd626b70c14fe139818b2501c54ced96130672afc01aed8ec079"
+    revision: "5a1e0aadca6e25468146e0ef18e1f191102de693"
+    size_gb: 6.16
+    backend: llama_server
+    runtime_recipe: loyal-metal-v1
+    thinking_mode: switchable
+    params:
+      ctx_size: 8192
+      startup_timeout: 600
+      max_concurrent_requests: 1
+      llama_server_gpu_layers: all
+      llama_server_fit: false
+      default_temperature: 0.0
+      enable_thinking: false
+      show_thinking: false
+    tags: [local, open-weight, loyal, ternary, qwen3.8, local-benchmark, 27b, tq1_0]
+
+  loyal-6gb-thinking:
+    model_id: loyal-6gb-thinking
+    filename: loyal-6gb.gguf
+    lmstudio_path: LoyalAI/loyal-6gb
+    path: "~/.lmstudio/models/LoyalAI/loyal-6gb/loyal-6gb.gguf"
+    quantization: TQ1_0
+    sha256: "fd6c4ab8bad7bd626b70c14fe139818b2501c54ced96130672afc01aed8ec079"
+    revision: "5a1e0aadca6e25468146e0ef18e1f191102de693"
+    size_gb: 6.16
+    backend: llama_server
+    runtime_recipe: loyal-metal-v1
+    thinking_mode: switchable
+    params:
+      ctx_size: 8192
+      startup_timeout: 600
+      max_concurrent_requests: 1
+      llama_server_gpu_layers: all
+      llama_server_fit: false
+      default_temperature: 0.0
+      enable_thinking: true
+      show_thinking: false
+    tags: [local, open-weight, loyal, ternary, qwen3.8, local-benchmark, 27b, tq1_0, thinking-on]
+
 default_model: nemotron-nano-4b-q8
