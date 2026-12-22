@@ -117,8 +117,10 @@ or unvalidated runtime fallback is permitted. Other registry entries retain the 
 Use `local-llm runtime prepare loyal-6gb` explicitly to provision it, and
 `local-llm runtime status loyal-6gb` to validate the local receipt without network I/O.
 The recipe checks the publisher patch SHA-256 against its pinned Hugging Face revision
-and checks out the pinned upstream commit with Metal TQ1_0 support. If the patch does
-not apply exactly, provisioning stops without publishing a runtime. The build is staged,
+and checks out the pinned upstream commit with Metal TQ1_0 support. The recipe disables
+CUDA and excludes only the publisher’s CUDA-subtree hunks, since the current upstream
+CUDA source no longer accepts them and this build never uses CUDA. Every remaining
+hunk must apply exactly or provisioning stops without publishing a runtime. The build is staged,
 bounded, serialized per recipe and published only after executable/version verification.
 The cache lives in `~/.local-llm/runtimes/` and is keyed by the full recipe fingerprint.
 A corrupt existing receipt is never silently overwritten; investigate the isolated cache

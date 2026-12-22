@@ -27,11 +27,13 @@ PATCH_URL = (
     "https://huggingface.co/LoyalAI/loyal-6gb/resolve/"
     + PUBLISHER_REVISION + "/runtime/llama-cpp-explicit-post.patch"
 )
+PATCH_EXCLUDES = ("ggml/src/ggml-cuda/*",)
 CMAKE_FLAGS = (
     "-DCMAKE_BUILD_TYPE=Release",
     "-DBUILD_SHARED_LIBS=OFF",
     "-DGGML_BACKEND_DL=OFF",
     "-DGGML_METAL=ON",
+    "-DGGML_CUDA=OFF",
     "-DGGML_METAL_EMBED_LIBRARY=ON",
     "-DGGML_NATIVE=ON",
     "-DLLAMA_BUILD_SERVER=ON",
@@ -62,6 +64,7 @@ def _spec() -> dict:
         "publisher_base": PUBLISHER_BASE,
         "publisher_revision": PUBLISHER_REVISION,
         "patch_sha256": PATCH_SHA256,
+        "patch_excludes": list(PATCH_EXCLUDES),
         "cmake_flags": list(CMAKE_FLAGS),
         "platform": "darwin-arm64",
     }
@@ -152,9 +155,11 @@ def _build(stage: Path, payload: bytes) -> None:
     actual = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, timeout=30, text=True).strip()
     if actual != METAL_COMMIT:
         raise RuntimeError("Loyal source checkout does not match pinned commit")
-    # Never attempt a fuzzy/three-way merge or silently fall back to unpatched code.
-    _run(["git", "apply", "--check", str(patch)], cwd=source, timeout=60)
-    _run(["git", "apply", str(patch)], cwd=source, timeout=60)
+    # This recipe is Metal-only: the publisher CUDA hunks are intentionally excluded.
+    # All core and conversion hunks must still apply exactly; no fuzzy/three-way fallback.
+    exclusions = [f"--exclude={pattern}" for pattern in PATCH_EXCLUDES]
+    _run(["git", "apply", "--check", *exclusions, str(patch)], cwd=source, timeout=60)
+    _run(["git", "apply", *exclusions, str(patch)], cwd=source, timeout=60)
     _run(["cmake", "-S", ".", "-B", "build", *CMAKE_FLAGS], cwd=source, timeout=240)
     _run(["cmake", "--build", "build", "--config", "Release", "--target", "llama-server", "--parallel", "4"],
          cwd=source, timeout=1800)

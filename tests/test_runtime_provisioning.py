@@ -96,6 +96,12 @@ class RuntimeProvisioningTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "checksum mismatch"):
                 provision._patch_bytes(self.home)
 
+    def test_recipe_explicitly_excludes_only_disabled_cuda_path(self):
+        self.assertEqual(provision.PATCH_EXCLUDES, ("ggml/src/ggml-cuda/*",))
+        self.assertIn("-DGGML_CUDA=OFF", provision.CMAKE_FLAGS)
+        self.assertIn("-DGGML_METAL=ON", provision.CMAKE_FLAGS)
+        self.assertEqual(provision._spec()["patch_excludes"], list(provision.PATCH_EXCLUDES))
+
     def test_recipe_cannot_be_applied_to_another_model(self):
         with self.assertRaises(ValueError):
             provision.prepare_runtime("qwen", provision.LOYAL_RECIPE, home=self.home)
