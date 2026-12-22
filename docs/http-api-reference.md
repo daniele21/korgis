@@ -278,3 +278,12 @@ or newer is required. `GET /health` advertises the configured controls of the
 active runtime. This declaration is not measured proof of token enforcement;
 validate that separately against the real model. In particular, Muse Glimmer's
 specialized b13501 parser does not populate the budget delimiters.
+
+Numeric `reasoning_strength` is a distinct, positive integer conditioning
+parameter, not a token budget or native effort level. A registry owner may opt
+in using `reasoning_controls.system_strength_values` only for templates verified
+to honor a `Reasoning strength: N.` system instruction. Korgis appends it to
+the initial system/developer message (or creates one), rejects ambiguous existing
+directives and rejects simultaneous effort/strength. No arbitrary text is
+accepted. The actual generated reasoning-token count remains measured evidence,
+not a promise made by this parameter.

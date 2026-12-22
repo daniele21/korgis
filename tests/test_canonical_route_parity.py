@@ -213,3 +213,13 @@ def test_reasoning_effort_reaches_route_and_unsupported_budget_is_rejected():
     assert engine.complete_calls[-1]["enable_thinking"] is True
     assert client.post("/v1/chat/completions", json={**payload, "reasoning_budget": 128}).status_code == 400
     assert len(engine.complete_calls) == 1
+
+
+def test_numeric_strength_reaches_engine_messages():
+    client, runtime, engine = _client()
+    runtime.cfg["reasoning_controls"] = {"system_strength_values": [32, 64]}
+    payload = {"model": "demo", "input": "hello", "enable_thinking": True, "reasoning_strength": 64}
+    out = client.post("/v1/chat/completions", json=payload)
+    assert out.status_code == 200, out.text
+    assert engine.complete_calls[-1]["messages"][0]["content"] == "Reasoning strength: 64."
+    assert client.post("/v1/chat/completions", json={**payload, "reasoning_strength": 128}).status_code == 400

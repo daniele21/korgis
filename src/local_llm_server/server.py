@@ -207,6 +207,7 @@ class ChatCompletionRequest(BaseModel):
     response_format: Optional[Dict[str, Any]] = Field(None, description="Format specifications (e.g. {'type': 'json_object'}).")
     enable_thinking: Optional[bool] = Field(None, description="Request-level override to enable reasoning/thinking where supported.")
     reasoning_effort: Optional[StrictStr] = Field(None, description="Model-specific reasoning effort where supported.")
+    reasoning_strength: Optional[StrictInt] = Field(None, gt=0, description="Explicit numeric reasoning conditioning, where the model template supports it.")
     reasoning_budget: Optional[StrictInt] = Field(None, ge=0, description="Reasoning token budget where supported; separate from max_tokens.")
     show_thinking: Optional[bool] = Field(None, description="Request-level override to show or hide <think> blocks in output.")
     enable_reasoning: Optional[bool] = Field(None, description="Alias for enable_thinking.")
@@ -1246,7 +1247,7 @@ def chat_completions(request: Request, req: ChatCompletionRequest):
         kwargs["enable_thinking"] = bool(enable_thinking)
 
     try:
-        kwargs.update(reasoning_backend_kwargs(chat_payload_to_inference_request(request_payload).generation, cfg))
+        kwargs.update(reasoning_backend_kwargs(chat_payload_to_inference_request(request_payload).generation, cfg, messages=messages))
     except (InferenceError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
