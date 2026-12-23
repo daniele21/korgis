@@ -258,3 +258,7 @@ See [`LICENSE`](LICENSE).
 
 Built by [Daniele Moltisanti](https://daniele21.github.io/) as the reusable execution layer of a broader Local AI effort: control the runtime, measure the result, then decide Local, Hybrid or Cloud.
 See also [FLUX.3 Image Klein local GGUF setup](docs/flux3-image-klein-q5km.md) and [Qwen Turbo reference editing](docs/qwen-21-turbo-image-edit.md).
+
+### Local llama-server HTTP error diagnostics
+
+When debugging an upstream HTTP error, stop the existing local server and start Korgis with `LOCAL_LLM_DEBUG_LLAMA_HTTP_ERRORS=1`. On an upstream HTTP error, the originating process prints a `LLAMA_NATIVE_HTTP_ERROR` line to stderr with the HTTP status, up to 4096 bytes of native response text and a truncation flag. This is disabled by default; it does not change request parameters, HTTP response details, runtime identity, or evidence. The native body may include sensitive text or private paths. Use it only with non-sensitive test prompts in a private local terminal, do not forward or persist unreviewed output, and unset the variable after troubleshooting.
