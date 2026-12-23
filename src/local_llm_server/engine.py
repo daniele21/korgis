@@ -15,6 +15,7 @@ from typing import Any, Iterator, Protocol
 
 from .downloader import ensure_model
 from .llama_cpp_request import chat_completion as llama_cpp_chat_completion
+from .llama_http_diagnostics import open_llama_response
 from .llama_server_compat import (
     build_llama_server_command,
     resolve_llama_server_binary,
@@ -384,13 +385,13 @@ class LlamaServerEngine:
         )
 
         if not stream:
-            with urllib.request.urlopen(
+            with open_llama_response(
                 request, timeout=float(self.cfg.get("timeout") or 1200)
             ) as response:
                 return json.loads(response.read().decode("utf-8"))
 
         def iter_chunks() -> Iterator[dict[str, Any]]:
-            with urllib.request.urlopen(
+            with open_llama_response(
                 request, timeout=float(self.cfg.get("timeout") or 1200)
             ) as response:
                 for raw_line in response:
