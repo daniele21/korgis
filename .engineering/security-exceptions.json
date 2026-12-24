@@ -10,15 +10,15 @@
       "package": "diskcache",
       "affected_version": "5.6.3",
       "owner": "repository engineering",
-      "review_by": "2026-11-19",
-      "expires_on": "2026-11-26",
-      "reason": "Time-boxed exception for unfixed diskcache 5.6.3 (CVE-2025-69872 / PYSEC-2026-2447), transitive through llama-cpp-python. Re-reviewed 2026-11-19 against GitHub/OSV and PyPI: upstream still has no fixed release; active security audit and 7-day expiry retained. Do not extend again without repository security review.",
-      "reachability": "Repository code search 2026-11-19 found zero LlamaDiskCache / set_cache( usages, zero direct diskcache import usages; only the security exception file mentions diskcache. llama_server cache_type settings are llama.cpp KV cache flags, not python-diskcache. Vulnerability requires attacker-controlled cache files followed by unsafe unpickling; this product does not expose diskcache reading.",
+      "review_by": "2026-12-24",
+      "expires_on": "2026-12-31",
+      "reason": "Owner-authorized seven-day renewal following security review on 2026-12-24. uv.lock pins diskcache 5.6.3 solely through llama-cpp-python 0.3.28. GitHub/OSV advisory CVE-2025-69872 / PYSEC-2026-2447 remains unresolved; upstream v5.6.3...v5.6.4 comparison (release commit a3cb7704bff18765f6ea231d331c0c92adc596ee) changes publishing workflow and version only, not the vulnerable implementation. No broader audit exclusion or dependency changes. Do not renew again without a fresh security review.",
+      "reachability": "Re-reviewed Korgis main a06506f972fc06655aa06fdb01773cdedf5d0cd4 on 2026-12-24: repository code search for LlamaDiskCache, set_cache and diskcache finds only this exception; cache_directory has no matches, cache_dir matches only deployment UV_CACHE_DIR. LlamaCppEngine directly constructs Llama without enabling a disk cache; upstream llama-cpp-python v0.3.28 llama_cpp/llama.py initializes self.cache to None (line 368) and only activates it through set_cache. Loyal uses the external llama_server engine, not llama-cpp-python. The advisory requires attacker-controlled cache files subsequently deserialized by diskcache; no reachable application path was found in the reviewed code. The underlying dependency is still vulnerable if such a cache is enabled or an attacker gains write access to one.",
       "compensating_controls": [
-        "No LlamaDiskCache / set_cache( or direct diskcache APIs exposed in repository runtime code (GitHub code search verified 2026-11-19)",
-        "Korgis local-first runtime does not expose a disk cache directory for untrusted write access",
+        "No LlamaDiskCache, set_cache or direct diskcache APIs exposed in reviewed Korgis runtime code; upstream cache disabled by default (2026-12-24)",
+        "Local-first default bind is 127.0.0.1; Korgis does not expose a diskcache directory for untrusted writes. Keep local cache directories inaccessible to untrusted users and re-review if cache functionality is added.",
         "Dependency security audit is preserved with exactly this named exception, never disabled",
-        "Exception expires within seven days (2026-11-26); remove on upstream fix or on new reachable usage"
+        "Exception expires within seven days (2026-12-31); remove on a verified upstream fix or new reachable usage"
       ],
       "remediation": "remove the exception and update the lock as soon as a fixed diskcache release or a llama-cpp-python release without the vulnerable dependency is available"
     }
