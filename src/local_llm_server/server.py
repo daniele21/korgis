@@ -23,7 +23,10 @@ from typing import Any, List, Dict, Optional, Union
 from fastapi import APIRouter, FastAPI, Request, HTTPException, status
 from fastapi.responses import HTMLResponse, FileResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictInt, StrictStr
+
+from .core import InferenceError, chat_payload_to_inference_request
+from .reasoning_controls import reasoning_backend_kwargs
 
 from .runtime import ModelRuntimeManager
 from .runtime_evidence import attached_runtime_identity
@@ -203,6 +206,9 @@ class ChatCompletionRequest(BaseModel):
     stop: Optional[Union[str, List[str]]] = Field(None, description="Stop sequence(s).")
     response_format: Optional[Dict[str, Any]] = Field(None, description="Format specifications (e.g. {'type': 'json_object'}).")
     enable_thinking: Optional[bool] = Field(None, description="Request-level override to enable reasoning/thinking where supported.")
+    reasoning_effort: Optional[StrictStr] = Field(None, description="Model-specific reasoning effort where supported.")
+    reasoning_strength: Optional[StrictInt] = Field(None, gt=0, description="Explicit numeric reasoning conditioning, where the model template supports it.")
+    reasoning_budget: Optional[StrictInt] = Field(None, ge=0, description="Reasoning token budget where supported; separate from max_tokens.")
     show_thinking: Optional[bool] = Field(None, description="Request-level override to show or hide <think> blocks in output.")
     enable_reasoning: Optional[bool] = Field(None, description="Alias for enable_thinking.")
     show_reasoning: Optional[bool] = Field(None, description="Alias for show_thinking.")
@@ -455,6 +461,7 @@ def get_health(request: Request):
         "enable_thinking": cfg.get("enable_thinking"),
         "show_thinking": cfg.get("show_thinking"),
         "thinking_mode": cfg.get("thinking_mode", "none"),
+        "reasoning_controls": cfg.get("reasoning_controls", {}),
         "verbose": cfg.get("verbose"),
         "multimodal": cfg.get("multimodal"),
         "modalities": cfg.get("modalities"),
@@ -1238,6 +1245,11 @@ def chat_completions(request: Request, req: ChatCompletionRequest):
     }
     if thinking_mode == "switchable":
         kwargs["enable_thinking"] = bool(enable_thinking)
+
+    try:
+        kwargs.update(reasoning_backend_kwargs(chat_payload_to_inference_request(request_payload).generation, cfg, messages=messages))
+    except (InferenceError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     if max_tokens is not None:
         kwargs["max_tokens"] = int(max_tokens)

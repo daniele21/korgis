@@ -11,6 +11,7 @@ from typing import Any, Mapping
 
 from .core.capabilities import ThinkingMode, effective_thinking_mode
 from .core.contracts import ErrorCode, InferenceError, InferenceRequest
+from .reasoning_controls import reasoning_backend_kwargs
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,6 +99,8 @@ def build_backend_request(
 
     if thinking_mode is ThinkingMode.SWITCHABLE:
         kwargs["enable_thinking"] = bool(enable_thinking)
+
+    kwargs.update(reasoning_backend_kwargs(generation, runtime_config, messages=kwargs["messages"]))
 
     if generation.max_tokens is not None:
         kwargs["max_tokens"] = int(generation.max_tokens)

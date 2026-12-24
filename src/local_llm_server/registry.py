@@ -29,6 +29,7 @@ from typing import Any
 import yaml
 
 from .capability_catalog import validate_registry_capability_entry
+from .reasoning_controls import validate_reasoning_controls
 
 _BUILTIN_REGISTRY = Path(__file__).parent / "models_registry.yaml"
 _SUPPORTED_BACKENDS = {
@@ -202,6 +203,11 @@ def validate_registry(registry: dict[str, Any]) -> None:
                 f"{label}.thinking_mode must be 'none', 'switchable', or 'always'"
             )
 
+        try:
+            validate_reasoning_controls(entry.get("reasoning_controls"), backend=backend, thinking_mode=thinking_mode)
+        except ValueError as exc:
+            errors.append(f"{label}: {exc}")
+
         modalities = entry.get("modalities", ["text"])
         if not isinstance(modalities, list) or not modalities:
             errors.append(f"{label}.modalities must be a non-empty list")
@@ -246,6 +252,16 @@ def validate_registry(registry: dict[str, Any]) -> None:
             errors.append(
                 f"{label}.params.llama_server_min_build requires backend 'llama_server'"
             )
+
+        recipe = entry.get("runtime_recipe")
+        if recipe is not None:
+            from .runtime_provisioning import validate_recipe
+            try:
+                validate_recipe(key, recipe)
+            except ValueError as exc:
+                errors.append(f"{label}.runtime_recipe: {exc}")
+            if backend != "llama_server" or any(params.get(name) is not None for name in ("llama_server_bin", "llama_server_bin_env")):
+                errors.append(f"{label}.runtime_recipe requires llama_server without a manual model binary")
 
         llama_server_bin_env = params.get("llama_server_bin_env")
         if llama_server_bin_env is not None:

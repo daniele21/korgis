@@ -6,3 +6,4 @@ set -euo pipefail
 python3 scripts/verify_repository.py --skip-specialists
 python3 scripts/verify_operations.py
 python3 scripts/verify_e2e.py
+PYTHONPATH=src python3 -m unittest discover -s tests -p test_runtime_provisioning.py -v

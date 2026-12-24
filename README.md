@@ -121,6 +121,21 @@ Download or build the compatible runtime from
 `PRISM_LLAMA_SERVER_BIN` setting is intentionally fail-closed: Korgis will
 not silently fall back to a stock `llama-server` for this model.
 
+#### Loyal 6GB (experimental Apple Silicon runtime)
+
+Korgis can prepare a pinned, patched Metal llama-server in its own local cache.
+This explicit operation requires Git, CMake and the Xcode command-line tools;
+ordinary serving never builds or downloads runtime code. See the [managed runtime configuration](docs/configuration-reference.md#managed-specialist-runtime-recipes).
+
+```bash
+uv run --frozen local-llm runtime prepare loyal-6gb
+uv run --frozen local-llm runtime status loyal-6gb
+uv run --frozen local-llm serve --model loyal-6gb --no-download
+```
+
+The `loyal-6gb-thinking` profile shares the same binary. A missing or invalid
+receipt fails closed; other models continue using their existing binary selection.
+
 Open:
 
 ```text

@@ -73,6 +73,9 @@ class GenerationOptions:
     seed: int | None = None
     stop: str | tuple[str, ...] | None = None
     enable_thinking: bool | None = None
+    reasoning_effort: str | None = None
+    reasoning_budget: int | None = None
+    reasoning_strength: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

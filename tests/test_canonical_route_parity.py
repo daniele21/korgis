@@ -198,3 +198,28 @@ def test_force_json_configuration_matches_canonical_backend_translation():
     assert response.status_code == 200, response.text
     assert engine.complete_calls[0] == dict(expected.kwargs)
     assert engine.complete_calls[0]["response_format"] == {"type": "json_object"}
+
+
+def test_reasoning_effort_reaches_route_and_unsupported_budget_is_rejected():
+    client, runtime, engine = _client()
+    runtime.cfg["reasoning_controls"] = {"effort_levels": ["low", "high"],
+                                         "effort_template_key": "reasoning_effort",
+                                         "budget_supported": False}
+    payload = {"model": "demo", "input": "hello", "enable_thinking": True,
+               "max_tokens": 1024, "reasoning_effort": "low"}
+    response = client.post("/v1/chat/completions", json=payload)
+    assert response.status_code == 200, response.text
+    assert engine.complete_calls[-1]["chat_template_kwargs"] == {"reasoning_effort": "low"}
+    assert engine.complete_calls[-1]["enable_thinking"] is True
+    assert client.post("/v1/chat/completions", json={**payload, "reasoning_budget": 128}).status_code == 400
+    assert len(engine.complete_calls) == 1
+
+
+def test_numeric_strength_reaches_engine_messages():
+    client, runtime, engine = _client()
+    runtime.cfg["reasoning_controls"] = {"system_strength_values": [32, 64]}
+    payload = {"model": "demo", "input": "hello", "enable_thinking": True, "reasoning_strength": 64}
+    out = client.post("/v1/chat/completions", json=payload)
+    assert out.status_code == 200, out.text
+    assert engine.complete_calls[-1]["messages"][0]["content"] == "Reasoning strength: 64."
+    assert client.post("/v1/chat/completions", json={**payload, "reasoning_strength": 128}).status_code == 400

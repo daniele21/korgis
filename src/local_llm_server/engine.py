@@ -313,6 +313,14 @@ class LlamaServerEngine:
             )
 
         self.binary, self.compatibility = resolve_llama_server_binary(cfg)
+        if cfg.get("reasoning_controls") and (
+            not self.compatibility.supported or self.compatibility.identity is None
+            or self.compatibility.identity.build < 13501
+        ):
+            raise RuntimeError("Reasoning controls require validated llama-server build 13501 or newer")
+        if cfg.get("runtime_recipe") is not None:
+            from .runtime_provisioning import _digest
+            cfg["runtime_binary_sha256"] = _digest(self.binary)
         self.backend_version = self.compatibility.backend_version
         self.backend_compatibility_profile = self.compatibility.profile
         self._start()
@@ -364,9 +372,10 @@ class LlamaServerEngine:
     def _request(self, payload: dict[str, Any], *, stream: bool) -> Any:
         kwargs = dict(payload)
         enable_thinking = kwargs.pop("enable_thinking", None)
-        if enable_thinking is not None and "chat_template_kwargs" not in kwargs:
-            # For modern llama-server templates that support enable_thinking variable
-            kwargs["chat_template_kwargs"] = {"enable_thinking": enable_thinking}
+        if enable_thinking is not None:
+            # Merge the thinking flag with declared model-specific effort controls.
+            kwargs["chat_template_kwargs"] = {**kwargs.get("chat_template_kwargs", {}),
+                                               "enable_thinking": enable_thinking}
 
         kwargs["stream"] = stream
         payload = json.dumps(kwargs).encode("utf-8")

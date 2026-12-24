@@ -16,6 +16,7 @@ from typing import Any
 
 from .model_sources import resolve_registry_model
 from .registry import load_registry
+from .reasoning_controls import validate_reasoning_controls
 
 _FALLBACKS: dict[str, Any] = {
     "host": "127.0.0.1",
@@ -223,12 +224,22 @@ def build_config(
 
     backend = explicit.get("backend") or os.getenv("LOCAL_LLM_BACKEND") or entry.get("backend") or reg_params.get("backend") or "llama_cpp"
 
+    runtime_recipe = entry.get("runtime_recipe")
+    if runtime_recipe is not None:
+        from .runtime_provisioning import validate_recipe
+        validate_recipe(str(model), runtime_recipe)
+        if backend != "llama_server" or explicit.get("llama_server_bin") is not None:
+            raise ValueError(f"Model '{model}' requires its managed llama_server recipe; explicit backend/binary substitution is not supported")
+
     model_id: str = entry.get("model_id", model)
     download_url: str = entry.get("url", "")
 
     cfg: dict[str, Any] = {}
 
     for key, fallback in _FALLBACKS.items():
+        if key == "llama_server_bin" and runtime_recipe is not None:
+            cfg[key] = None  # resolved and receipt-verified only by the runtime adapter
+            continue
         if key in explicit and explicit[key] is not None:
             cfg[key] = explicit[key]
             continue
@@ -297,6 +308,8 @@ def build_config(
     cfg["download_url"] = download_url
     cfg["models_dir"] = models_dir
     cfg["backend"] = backend
+    if runtime_recipe is not None:
+        cfg["runtime_recipe"] = runtime_recipe
     cfg["quantization"] = explicit.get("quantization") or entry.get("quantization")
     cfg["mmproj_filename"] = entry.get("mmproj_filename")
     cfg["mmproj_url"] = entry.get("mmproj_url", "")
@@ -333,6 +346,10 @@ def build_config(
         if explicit.get("enable_thinking") is False:
             raise ValueError(f"Thinking cannot be disabled for model '{model}'.")
         cfg["enable_thinking"] = True
+
+    cfg["reasoning_controls"] = validate_reasoning_controls(
+        entry.get("reasoning_controls"), backend=backend, thinking_mode=cfg["thinking_mode"]
+    )
 
     resolved_source = resolve_registry_model(
         str(model),

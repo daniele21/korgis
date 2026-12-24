@@ -190,3 +190,53 @@ def test_llama_cpp_switchable_request_forwards_explicit_and_default_policy():
         runtime_model_id="org/demo",
     )
     assert disabled_prepared.kwargs["enable_thinking"] is False
+
+
+def test_reasoning_effort_and_budget_are_independent_and_opt_in():
+    cfg = {**_cfg(), "thinking_mode": "always", "enable_thinking": True,
+           "reasoning_controls": {"effort_levels": ["low", "high"],
+                                  "effort_template_key": "reasoning_effort",
+                                  "budget_supported": True}}
+    req = chat_payload_to_inference_request({"input": "hello", "max_tokens": 1024,
+                                             "reasoning_effort": "low", "reasoning_budget": 128})
+    out = build_backend_request(req, runtime_config=cfg, runtime_model_id="demo")
+    assert out.kwargs["chat_template_kwargs"] == {"reasoning_effort": "low"}
+    assert out.kwargs["reasoning_budget_tokens"] == 128
+    assert out.kwargs["max_tokens"] == 1024
+    with pytest.raises(InferenceError, match="budget"):
+        build_backend_request(req, runtime_config={**cfg, "reasoning_controls": {
+            **cfg["reasoning_controls"], "budget_supported": False}}, runtime_model_id="demo")
+    with pytest.raises(InferenceError, match="effort"):
+        build_backend_request(req, runtime_config={**cfg, "reasoning_controls": {}}, runtime_model_id="demo")
+
+
+@pytest.mark.parametrize("budget", [True, -1, 1.5, "128"])
+def test_reasoning_budget_rejects_invalid_values(budget):
+    with pytest.raises(ValueError, match="non-negative integer"):
+        chat_payload_to_inference_request({"input": "hello", "reasoning_budget": budget})
+
+
+def test_numeric_strength_preserves_existing_system_message_and_requires_opt_in():
+    cfg = {**_cfg(), "thinking_mode": "always", "enable_thinking": True,
+           "reasoning_controls": {"system_strength_values": [32, 64, 256, 512]}}
+    messages = [{"role": "system", "content": "Return JSON."}, {"role": "user", "content": "hello"}]
+    req = chat_payload_to_inference_request({"messages": messages, "reasoning_strength": 64})
+    out = build_backend_request(req, runtime_config=cfg, runtime_model_id="demo")
+    assert out.kwargs["messages"][0]["content"] == "Return JSON.\n\nReasoning strength: 64."
+    assert messages[0]["content"] == "Return JSON."
+    assert "chat_template_kwargs" not in out.kwargs
+    with pytest.raises(InferenceError, match="strength"):
+        build_backend_request(req, runtime_config={**cfg, "reasoning_controls": {}}, runtime_model_id="demo")
+    ambiguous = chat_payload_to_inference_request({"messages": [{"role": "system", "content": "Reasoning strength: 512."}], "reasoning_strength": 64})
+    with pytest.raises(InferenceError, match="unambiguous"):
+        build_backend_request(ambiguous, runtime_config=cfg, runtime_model_id="demo")
+
+
+def test_numeric_strength_creates_system_message_and_rejects_mixed_effort():
+    cfg = {**_cfg(), "thinking_mode": "always", "enable_thinking": True,
+           "reasoning_controls": {"system_strength_values": [32], "effort_levels": ["medium"], "effort_template_key": "reasoning_effort"}}
+    payload = {"input": "hello", "reasoning_strength": 32}
+    out = build_backend_request(chat_payload_to_inference_request(payload), runtime_config=cfg, runtime_model_id="demo")
+    assert out.kwargs["messages"][0] == {"role": "system", "content": "Reasoning strength: 32."}
+    with pytest.raises(InferenceError, match="not both"):
+        build_backend_request(chat_payload_to_inference_request({**payload, "reasoning_effort": "medium"}), runtime_config=cfg, runtime_model_id="demo")
