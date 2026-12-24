@@ -203,6 +203,11 @@ jobs:
           npx playwright install --with-deps chromium
       - name: Run deterministic browser journeys
         run: uv run --no-sync npm run test:e2e
+      - name: Video Studio frontend checks
+        run: |
+          npm run test:video
+          npm run build:video
+          npm run test:video:e2e
       - name: Verify risk-based UI evidence
         run: node tests/e2e/verify_media_evidence.js test-results/playwright-results.json .engineering/e2e.json
       - name: Verify zero E2E residue

@@ -71,6 +71,8 @@ def test_resource_observation_is_source_backed_and_privacy_safe(monkeypatch):
 
     assert payload["schema_version"] == "1"
     assert payload["system"]["total_memory_bytes"]["value"] == 16_000
+    assert payload["system"]["compressed_physical_bytes"]["value"] is None
+    assert payload["system"]["swap_used_bytes"]["value"] is None
     runtime = payload["runtimes"][0]
     assert runtime["runtime_key"] == "runtime-a"
     assert runtime["scope"] == "server_process"

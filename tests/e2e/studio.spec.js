@@ -55,7 +55,8 @@ test('control-plane routes stay in-document and survive refresh and browser hist
   await openStudio(page);
   const navigation = page.locator('.control-plane-navigation');
   const links = navigation.getByRole('link');
-  await expect(links).toHaveCount(7);
+  await expect(links).toHaveCount(8);
+  await expect(navigation.getByRole('link', { name: 'Video Studio' })).toBeVisible();
 
   const overview = navigation.getByRole('link', { name: 'Overview' });
   const models = navigation.getByRole('link', { name: 'Models & Runtimes' });

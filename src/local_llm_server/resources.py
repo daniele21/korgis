@@ -59,6 +59,8 @@ class SystemResourceSnapshot:
     accelerator_memory_bytes: ResourceValue = field(default_factory=lambda: ResourceValue.unavailable("bytes"))
     thermal_pressure: ResourceValue = field(default_factory=lambda: ResourceValue.unavailable("level"))
     swap_used_bytes: ResourceValue = field(default_factory=lambda: ResourceValue.unavailable("bytes"))
+    compressed_physical_bytes: ResourceValue = field(default_factory=lambda: ResourceValue.unavailable("bytes"))
+    compressed_logical_bytes: ResourceValue = field(default_factory=lambda: ResourceValue.unavailable("bytes"))
 
 
 @dataclass(frozen=True, slots=True)

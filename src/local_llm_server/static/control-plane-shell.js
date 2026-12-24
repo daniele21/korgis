@@ -4,6 +4,7 @@
         { id: 'registry-tab', label: 'Models & Runtimes', route: '/models', kind: 'legacy' },
         { id: 'endpoints-tab', label: 'Endpoints', route: '/endpoints', kind: 'new' },
         { id: 'chat-tab', label: 'Playground', route: '/playground', kind: 'legacy' },
+        { id: 'video-tab', label: 'Video Studio', route: '/video', kind: 'new' },
         { id: 'benchmark-tab', label: 'Benchmark & Evaluation', route: '/evaluations', kind: 'new' },
         { id: 'logs-tab', label: 'System / Diagnostics', route: '/system', kind: 'legacy' },
         { id: 'settings-tab', label: 'Settings', route: '/settings', kind: 'new' },
@@ -46,6 +47,7 @@
 
         ensureView(main, 'overview-tab', overviewMarkup());
         ensureView(main, 'endpoints-tab', endpointsMarkup());
+        ensureView(main, 'video-tab', '<div data-video-studio></div>');
         ensureView(main, 'benchmark-tab', benchmarkMarkup());
         ensureView(main, 'settings-tab', settingsMarkup());
         configurePanels(main);
