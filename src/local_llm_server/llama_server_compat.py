@@ -1,6 +1,6 @@
 """Version attribution, binary selection and CLI policy for external ``llama-server``.
 
-Local LLM Server does not download or silently replace the specialist runtime.
+Serving never downloads or silently replaces a specialist runtime.
 It owns which executable is started, proves that executable's build identity,
 and only enables the modern command profile when the executable satisfies the
 repository's llama.cpp v0.3.0 / b10621 feature floor.
@@ -229,6 +229,15 @@ def resolve_llama_server_binary(
     )
     if minimum_build <= 0:
         raise ValueError("llama_server_min_build must be a positive integer")
+
+    recipe = cfg.get("runtime_recipe")
+    if recipe is not None:
+        from .runtime_provisioning import resolve_runtime_binary
+        path = resolve_runtime_binary(str(cfg.get("model")), recipe, home=home)
+        # Never allow global binary selection or the legacy compatibility escape hatch.
+        _require_executable(path)
+        compatibility = validate_llama_server_binary(path, minimum_build=minimum_build, run_command=run_command)
+        return path, compatibility
 
     if explicit:
         path = Path(str(explicit)).expanduser()

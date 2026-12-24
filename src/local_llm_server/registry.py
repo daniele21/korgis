@@ -253,6 +253,16 @@ def validate_registry(registry: dict[str, Any]) -> None:
                 f"{label}.params.llama_server_min_build requires backend 'llama_server'"
             )
 
+        recipe = entry.get("runtime_recipe")
+        if recipe is not None:
+            from .runtime_provisioning import validate_recipe
+            try:
+                validate_recipe(key, recipe)
+            except ValueError as exc:
+                errors.append(f"{label}.runtime_recipe: {exc}")
+            if backend != "llama_server" or any(params.get(name) is not None for name in ("llama_server_bin", "llama_server_bin_env")):
+                errors.append(f"{label}.runtime_recipe requires llama_server without a manual model binary")
+
         llama_server_bin_env = params.get("llama_server_bin_env")
         if llama_server_bin_env is not None:
             if backend != "llama_server":

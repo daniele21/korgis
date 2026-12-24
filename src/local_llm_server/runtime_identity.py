@@ -16,6 +16,8 @@ from typing import Any, Mapping
 
 
 _ALLOWED_CONFIG_KEYS = frozenset({
+    "runtime_recipe",
+    "runtime_binary_sha256",
     "backend",
     "ctx_size",
     "max_kv_size",

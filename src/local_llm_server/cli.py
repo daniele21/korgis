@@ -5,6 +5,8 @@ Subcommands:
   local-llm serve                — start the HTTP server
   local-llm models               — list available models
   local-llm download             — download a model without starting the server
+  local-llm runtime prepare      — explicitly build a reviewed model-specific runtime
+  local-llm runtime status       — verify a cached model-specific runtime
   local-llm verify-artifact      — explicitly hash and cache one local model artifact
   local-llm evidence-reclamation — run isolated repeated lifecycle evidence
   local-llm evidence-review      — review compatible repeated hardware reports
@@ -14,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Mapping
@@ -139,6 +142,12 @@ def main() -> None:
     p_download = sub.add_parser("download", help="Download a model without starting the server.")
     p_download.add_argument("model", help="Registry key (e.g. qwen3-8b).")
 
+    p_runtime = sub.add_parser("runtime", help="Manage explicitly provisioned specialist runtimes.")
+    runtime_sub = p_runtime.add_subparsers(dest="runtime_command", required=True)
+    for action in ("prepare", "status"):
+        command = runtime_sub.add_parser(action)
+        command.add_argument("model", help="Registry model key with a managed runtime recipe.")
+
     p_verify = sub.add_parser(
         "verify-artifact",
         help="Explicitly SHA-256 verify one resolved local single-file model artifact.",
@@ -244,12 +253,30 @@ def main() -> None:
         _cmd_models()
     elif args.command == "download":
         _cmd_download(args.model)
+    elif args.command == "runtime":
+        _cmd_runtime(args.runtime_command, args.model)
     elif args.command == "verify-artifact":
         _cmd_verify_artifact(args.model, model_path=args.model_path)
     elif args.command == "evidence-reclamation":
         _cmd_evidence_reclamation(args)
     elif args.command == "evidence-review":
         _cmd_evidence_review(args)
+
+
+def _cmd_runtime(action: str, model: str) -> None:
+    from .registry import load_registry
+    from .runtime_provisioning import prepare_runtime, resolve_runtime_binary
+
+    try:
+        entry = load_registry()["models"].get(model, {})
+        recipe = entry.get("runtime_recipe")
+        if not recipe:
+            raise ValueError(f"Model '{model}' has no managed runtime recipe")
+        operation = prepare_runtime if action == "prepare" else resolve_runtime_binary
+        binary = operation(model, recipe)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        sys.exit(f"Runtime {action} failed: {exc}")
+    print(f"Managed runtime ready: {binary}")
 
 
 def _cmd_serve(args: argparse.Namespace) -> None:
