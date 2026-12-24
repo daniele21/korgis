@@ -6,6 +6,8 @@ from types import SimpleNamespace
 import pytest
 
 from local_llm_server.config import build_config
+from local_llm_server.core.contracts import GenerationOptions, InferenceError
+from local_llm_server.reasoning_controls import reasoning_backend_kwargs
 
 
 def _patch_registry(monkeypatch, tmp_path: Path, *, params: dict | None = None) -> None:
@@ -158,3 +160,36 @@ def test_model_specific_llama_server_min_build_flows_into_resolved_config(
     cfg = build_config(model="demo")
 
     assert cfg["llama_server_min_build"] == 10828
+
+
+@pytest.mark.parametrize("budget", [64, 128, 256, 512])
+def test_loyal_managed_thinking_profile_routes_qualified_budget(monkeypatch, tmp_path, budget):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(
+        "local_llm_server.config.resolve_registry_model",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            model_path=str(tmp_path / "loyal-6gb.gguf"),
+            source_type="managed",
+            downloaded=True,
+            mmproj_path=None,
+        ),
+    )
+    thinking = build_config(model="loyal-6gb-thinking")
+    off = build_config(model="loyal-6gb")
+    assert thinking["artifact_sha256"] == off["artifact_sha256"]
+    assert thinking["runtime_recipe"] == off["runtime_recipe"] == "loyal-metal-v1"
+    assert thinking["llama_server_bin"] is None
+    assert thinking["enable_thinking"] is True
+    assert thinking["reasoning_controls"]["budget_supported"] is True
+    assert off["enable_thinking"] is False
+    assert not off["reasoning_controls"].get("budget_supported", False)
+    generation = GenerationOptions(max_tokens=2048, reasoning_budget=budget, enable_thinking=True)
+    assert reasoning_backend_kwargs(generation, thinking) == {"reasoning_budget_tokens": budget}
+    with pytest.raises(InferenceError):
+        reasoning_backend_kwargs(generation, off)
+    with pytest.raises(InferenceError):
+        reasoning_backend_kwargs(
+            GenerationOptions(max_tokens=2048, reasoning_budget=budget, enable_thinking=False), thinking
+        )
+    with pytest.raises(InferenceError):
+        reasoning_backend_kwargs(GenerationOptions(max_tokens=budget, reasoning_budget=budget), thinking)

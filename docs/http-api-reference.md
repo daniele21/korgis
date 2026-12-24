@@ -279,6 +279,13 @@ active runtime. This declaration is not measured proof of token enforcement;
 validate that separately against the real model. In particular, Muse Glimmer's
 specialized b13501 parser does not populate the budget delimiters.
 
+The `loyal-6gb-thinking` alias opts in to token budgets on the pinned
+`loyal-metal-v1` managed runtime (the non-thinking alias does not). Native
+qualification at 64, 128, 256 and 512 tokens demonstrated behavioral sensitivity,
+not measured reasoning-token counts. API-level qualification on the resident
+runtime remains necessary before a controlled sweep. The validated build guard
+and managed runtime receipt checks are unchanged.
+
 Numeric `reasoning_strength` is a distinct, positive integer conditioning
 parameter, not a token budget or native effort level. A registry owner may opt
 in using `reasoning_controls.system_strength_values` only for templates verified

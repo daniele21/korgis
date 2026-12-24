@@ -514,6 +514,9 @@ models:
     backend: llama_server
     runtime_recipe: loyal-metal-v1
     thinking_mode: switchable
+    # Native qualification on the pinned Loyal artifact demonstrated budget sensitivity.
+    reasoning_controls:
+      budget_supported: true
     params:
       ctx_size: 8192
       startup_timeout: 600
