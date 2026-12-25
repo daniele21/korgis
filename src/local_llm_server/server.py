@@ -200,6 +200,7 @@ class ChatCompletionRequest(BaseModel):
     presence_penalty: Optional[float] = Field(None, description="OpenAI-compatible presence penalty.")
     frequency_penalty: Optional[float] = Field(None, description="OpenAI-compatible frequency penalty.")
     stream: Optional[bool] = Field(False, description="Enable streaming response.")
+    stream_options: Optional[Dict[str, Any]] = Field(None, description="OpenAI streaming options (include_usage).")
     max_tokens: Optional[int] = Field(None, description="Maximum tokens to generate.")
     max_output_tokens: Optional[int] = Field(None, description="Maximum tokens to generate (alias).")
     seed: Optional[int] = Field(None, description="Random seed for deterministic output.")
@@ -1265,6 +1266,10 @@ def chat_completions(request: Request, req: ChatCompletionRequest):
 
     # Handle stream vs non-stream request
     wants_stream = request_payload.get("stream", False)
+    if wants_stream and getattr(runtime.engine, "backend", "") == "llama_server":
+        options = request_payload.get("stream_options") or {}
+        if options.get("include_usage") is True:
+            kwargs["stream_options"] = {"include_usage": True}
     def generate_chat_completions_stream():
         with manager.lease_runtime(runtime):
             runtime.mark_started(int(max_tokens) if max_tokens else 0)
@@ -1293,8 +1298,12 @@ def chat_completions(request: Request, req: ChatCompletionRequest):
                         runtime.mark_generating()
                         print("\033[90mPrompt evaluated. Generating:\033[0m\n", end="", flush=True)
 
+                    if chunk.get("error"):
+                        raise RuntimeError("Backend returned a streaming error")
                     choices = chunk.get("choices")
                     if not choices:
+                        if chunk.get("usage") or chunk.get("timings"):
+                            yield f"data: {json.dumps(chunk)}\n\n"
                         continue
                     choice = choices[0]
                     if not isinstance(choice, dict):
@@ -1338,9 +1347,13 @@ def chat_completions(request: Request, req: ChatCompletionRequest):
                                 else:
                                     client_token = before
 
-                        if client_token:
+                        if token:
                             choice["delta"]["content"] = client_token
-                        else:
+                        # Keep structural, reasoning-only and usage/finish chunks.
+                        # The non-streaming API already exposes parser-separated reasoning.
+                        if not (client_token or delta.get("reasoning_content") or
+                                delta.get("role") or choice.get("finish_reason") or
+                                chunk.get("usage") or chunk.get("timings")):
                             continue
 
                     # Yield chunk to client as SSE

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import threading
 from types import SimpleNamespace
@@ -347,3 +348,43 @@ def test_admin_load_propagates_no_download_to_prevent_implicit_weights_download(
     )
     assert result["default"] is False
     assert result["cfg"]["backend"] == "stable_diffusion_cpp_image"
+
+
+def test_stream_preserves_reasoning_finish_and_usage_when_inline_thinking_hidden():
+    class MetricsEngine(_Engine):
+        backend = "llama_server"
+
+        def stream(self, payload):
+            self.payload = payload
+            yield {"choices": [{"index": 0, "delta": {"role": "assistant"}}]}
+            yield {"choices": [{"index": 0, "delta": {"reasoning_content": "plan"}}]}
+            yield {"choices": [{"index": 0, "delta": {"content": "<think>hidden</think>"}}]}
+            yield {"choices": [{"index": 0, "delta": {"content": "answer"}}]}
+            yield {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
+            yield {"choices": [], "usage": {"prompt_tokens": 2, "completion_tokens": 5}}
+
+    engine = MetricsEngine("unused")
+    _install_manager(engine, _Engine("vision"))
+    response = chat_completions(
+        _request(),
+        ChatCompletionRequest(
+            model="text",
+            messages=[{"role": "user", "content": "go"}],
+            stream=True, stream_options={"include_usage": True},
+            show_thinking=False,
+        ),
+    )
+
+    async def consume():
+        return [part async for part in response.body_iterator]
+
+    parts = asyncio.run(consume())
+    assert engine.payload["stream_options"] == {"include_usage": True}
+    chunks = [json.loads(part.removeprefix("data: ").strip())
+              for part in parts if "[DONE]" not in part]
+    choices = [choice for chunk in chunks for choice in chunk.get("choices", [])]
+    assert any(choice["delta"].get("reasoning_content") == "plan" for choice in choices)
+    assert "".join(choice["delta"].get("content") or "" for choice in choices) == "answer"
+    assert any(choice.get("finish_reason") == "stop" for choice in choices)
+    assert chunks[-1]["usage"]["completion_tokens"] == 5
+    assert parts[-1] == "data: [DONE]\n\n"
