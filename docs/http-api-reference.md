@@ -270,6 +270,11 @@ integer reasoning tokens, independent of the total `max_tokens`). Unsupported
 levels, backends, parser budgets and controls on a thinking-disabled request
 return an error rather than being ignored.
 
+With a `reasoning_budget`, a request may also set `reasoning_budget_message`
+(non-empty, at most 1000 characters). llama-server injects it right before the
+end-of-thinking tag only when the budget is exhausted, for example to tell a
+cut-off model to give its final answer now. Without a budget it is rejected.
+
 Declare `reasoning_controls` at the model-entry level with `effort_levels`,
 `effort_template_key` (`reasoning_effort` or `reasoning_strength`) and
 `budget_supported`. Only enable budget support for a model/parser that supplies

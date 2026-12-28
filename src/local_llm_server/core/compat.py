@@ -13,6 +13,8 @@ from .contracts import (
     TaskType,
 )
 
+MAX_BUDGET_MESSAGE_CHARS = 1000
+
 
 def chat_payload_to_inference_request(payload: Mapping[str, Any]) -> InferenceRequest:
     """Translate current OpenAI/legacy chat payloads into the canonical request.
@@ -51,10 +53,17 @@ def chat_payload_to_inference_request(payload: Mapping[str, Any]) -> InferenceRe
         raise ValueError("reasoning_effort must be a non-empty string")
     if budget is not None and (type(budget) is not int or budget < 0):
         raise ValueError("reasoning_budget must be a non-negative integer")
+    budget_message = payload.get("reasoning_budget_message")
+    if budget_message is not None:
+        if not isinstance(budget_message, str) or not budget_message.strip() or len(budget_message) > MAX_BUDGET_MESSAGE_CHARS:
+            raise ValueError(f"reasoning_budget_message must be a non-empty string of at most {MAX_BUDGET_MESSAGE_CHARS} characters")
+        if budget is None:
+            raise ValueError("reasoning_budget_message requires reasoning_budget")
 
     generation = GenerationOptions(
         reasoning_effort=effort,
         reasoning_budget=budget,
+        reasoning_budget_message=budget_message,
         reasoning_strength=strength,
         max_tokens=_optional_int(payload.get("max_tokens") or payload.get("max_output_tokens")),
         temperature=_optional_float(payload.get("temperature")),

@@ -82,4 +82,10 @@ def reasoning_backend_kwargs(
         if generation.max_tokens is not None and budget >= generation.max_tokens:
             raise InferenceError(ErrorCode.INVALID_REQUEST, "Reasoning budget must leave room for the final answer.")
         result["reasoning_budget_tokens"] = budget
+        # Injected by llama-server only when the budget is exhausted, right before
+        # the end-of-thinking tag, so a cut-off model is told to answer now.
+        if generation.reasoning_budget_message is not None:
+            result["reasoning_budget_message"] = generation.reasoning_budget_message
+    elif generation.reasoning_budget_message is not None:
+        raise InferenceError(ErrorCode.INVALID_REQUEST, "reasoning_budget_message requires reasoning_budget.")
     return result

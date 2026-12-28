@@ -75,6 +75,7 @@ class GenerationOptions:
     enable_thinking: bool | None = None
     reasoning_effort: str | None = None
     reasoning_budget: int | None = None
+    reasoning_budget_message: str | None = None
     reasoning_strength: int | None = None
 
 

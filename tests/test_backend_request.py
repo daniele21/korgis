@@ -240,3 +240,24 @@ def test_numeric_strength_creates_system_message_and_rejects_mixed_effort():
     assert out.kwargs["messages"][0] == {"role": "system", "content": "Reasoning strength: 32."}
     with pytest.raises(InferenceError, match="not both"):
         build_backend_request(chat_payload_to_inference_request({**payload, "reasoning_effort": "medium"}), runtime_config=cfg, runtime_model_id="demo")
+
+
+def test_reasoning_budget_message_is_forwarded_only_with_a_budget():
+    cfg = {**_cfg(), "thinking_mode": "always", "enable_thinking": True,
+           "reasoning_controls": {"budget_supported": True}}
+    message = "Thinking budget exhausted. Reply now."
+    req = chat_payload_to_inference_request({"input": "hello", "max_tokens": 1024, "reasoning_budget": 128,
+                                             "reasoning_budget_message": message})
+    out = build_backend_request(req, runtime_config=cfg, runtime_model_id="demo")
+    assert out.kwargs["reasoning_budget_tokens"] == 128
+    assert out.kwargs["reasoning_budget_message"] == message
+    plain = build_backend_request(
+        chat_payload_to_inference_request({"input": "hello", "max_tokens": 1024, "reasoning_budget": 128}),
+        runtime_config=cfg, runtime_model_id="demo")
+    assert "reasoning_budget_message" not in plain.kwargs
+    with pytest.raises(ValueError, match="requires reasoning_budget"):
+        chat_payload_to_inference_request({"input": "hello", "reasoning_budget_message": message})
+    for bad in ("", "   ", 7, "x" * 1001):
+        with pytest.raises(ValueError, match="non-empty string"):
+            chat_payload_to_inference_request({"input": "hello", "reasoning_budget": 128,
+                                               "reasoning_budget_message": bad})

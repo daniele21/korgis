@@ -210,6 +210,7 @@ class ChatCompletionRequest(BaseModel):
     reasoning_effort: Optional[StrictStr] = Field(None, description="Model-specific reasoning effort where supported.")
     reasoning_strength: Optional[StrictInt] = Field(None, gt=0, description="Explicit numeric reasoning conditioning, where the model template supports it.")
     reasoning_budget: Optional[StrictInt] = Field(None, ge=0, description="Reasoning token budget where supported; separate from max_tokens.")
+    reasoning_budget_message: Optional[StrictStr] = Field(None, description="Text injected before the end-of-thinking tag when reasoning_budget is exhausted (requires reasoning_budget).")
     show_thinking: Optional[bool] = Field(None, description="Request-level override to show or hide <think> blocks in output.")
     enable_reasoning: Optional[bool] = Field(None, description="Alias for enable_thinking.")
     show_reasoning: Optional[bool] = Field(None, description="Alias for show_thinking.")
